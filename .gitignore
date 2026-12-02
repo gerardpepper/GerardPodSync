@@ -1,0 +1,11 @@
+# ambiente Python e cache
+.venv/
+__pycache__/
+*.pyc
+
+# output di build.py
+build/
+dist/
+
+# dati locali: configurazione, elenco puntate, file audio temporanei
+data/
