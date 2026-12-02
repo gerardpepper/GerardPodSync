@@ -190,6 +190,9 @@ const ICONS = {
   done: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5 9-10"/></svg>',
   trash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>',
 };
+// indirizzi assoluti: se la pagina è stata aperta come http://utente:password@..., il browser
+// rifiuta le chiamate con indirizzo relativo
+const BASE = location.origin;
 let state = null;
 let renaming = null;
 
@@ -198,7 +201,7 @@ function mb(n) { return (n / 1048576).toFixed(1) + " MB"; }
 function toast(msg) { const t = $("#toast"); t.textContent = msg; t.classList.add("show"); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("show"), 2200); }
 
 async function api(path, body) {
-  const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json", "X-GPS": "1" },
+  const r = await fetch(BASE + path, { method: "POST", headers: { "Content-Type": "application/json", "X-GPS": "1" },
                                 body: JSON.stringify(body || {}) });
   let data = {};
   try { data = await r.json(); } catch (e) { /* risposta vuota */ }
@@ -364,7 +367,7 @@ function renderSettings(s, st) {
 let failures = 0;
 async function poll() {
   try {
-    const r = await fetch("/api/state", { cache: "no-store" });
+    const r = await fetch(BASE + "/api/state", { cache: "no-store" });
     if (!r.ok) throw new Error(r.status);
     state = await r.json();
     failures = 0; $("#offline").style.display = "none";

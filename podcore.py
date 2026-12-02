@@ -572,6 +572,8 @@ class Engine:
                     raise ValueError("La porta deve essere tra 1024 e 65535.")
                 if port != self.cfg["port"]:
                     probe = socket.socket()
+                    if sys.platform != "win32":
+                        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
                     try:
                         probe.bind(("0.0.0.0", port))
                     except OSError:
@@ -1070,7 +1072,9 @@ class Engine:
     def _start_server(self, port):
         class Server(ThreadingHTTPServer):
             daemon_threads = True
-            allow_reuse_address = False  # su Windows permetterebbe due istanze sulla stessa porta
+            # Linux: senza questa opzione, dopo un riavvio la porta resta "occupata" per circa un minuto.
+            # Windows: va tenuta spenta, lì permetterebbe due istanze sulla stessa porta.
+            allow_reuse_address = sys.platform != "win32"
 
             def handle_error(self, request, client_address):
                 if not isinstance(sys.exc_info()[1], (ConnectionError, TimeoutError)):

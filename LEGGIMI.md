@@ -23,8 +23,9 @@ Da PowerShell **come amministratore**:
 
 ## Linux
 
-Serve una distribuzione con **systemd** e **Python 3.10 o più recente** (Debian 12, Ubuntu 22.04,
-Raspberry Pi OS Bookworm e successive vanno bene). Processori: x86_64 oppure ARM 64 bit (aarch64).
+Serve una distribuzione con **systemd** e **Python 3.11 o più recente** (Debian 12, Ubuntu 24.04,
+Raspberry Pi OS Bookworm e successive vanno bene). Su Ubuntu 22.04, che ha Python 3.10, lo script propone di
+installare `python3.11`. Processori: x86_64 oppure ARM 64 bit (aarch64).
 
     git clone https://github.com/gerardpepper/GerardPodSync.git
     cd GerardPodSync
@@ -32,7 +33,7 @@ Raspberry Pi OS Bookworm e successive vanno bene). Processori: x86_64 oppure ARM
 
 Lo script:
 - copia il programma in `/opt/gerard-podsync` e installa lì yt-dlp, PyAV e deno (con pip, niente pacchetti di sistema
-  a parte `python3-venv`, che propone di installare se manca);
+  a parte il modulo venv di Python, che propone di installare se manca);
 - crea l'utente di sistema `gerardpodsync` e la cartella dati `/var/lib/gerard-podsync`;
 - crea e avvia il servizio `gerard-podsync`, che riparte da solo a ogni accensione;
 - chiede una password per la pagina di gestione e, se il firewall `ufw` è attivo, se aprire la porta alla rete locale.

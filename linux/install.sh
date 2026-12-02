@@ -46,18 +46,36 @@ if [[ "${1:-}" == "--uninstall" ]]; then
 fi
 
 # ------------------------------------------------------------------ requisiti
-PY=$(command -v python3 || true)
-[[ -n "$PY" ]] || die "python3 non trovato. Su Debian/Ubuntu: sudo apt install python3 python3-venv"
-"$PY" - <<'EOF' || die "serve Python 3.10 o più recente (trovato: $($PY --version))."
-import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)
-EOF
+# yt-dlp richiede Python 3.11 o più recente: con versioni più vecchie non riceverebbe più aggiornamenti
+# e smetterebbe di funzionare al primo cambiamento di YouTube.
+find_python() {
+  local c
+  for c in python3.14 python3.13 python3.12 python3.11 python3; do
+    if command -v "$c" >/dev/null && "$c" -c "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)" 2>/dev/null; then
+      command -v "$c"; return 0
+    fi
+  done
+  return 1
+}
+PY=$(find_python || true)
+if [[ -z "$PY" ]]; then
+  FOUND=$(python3 --version 2>/dev/null || echo "nessuno")
+  if command -v apt-get >/dev/null && apt-cache show python3.11-venv >/dev/null 2>&1 \
+     && ask "Serve Python 3.11 o più recente (trovato: $FOUND). Installo python3.11 con apt?"; then
+    apt-get update -qq && apt-get install -y python3.11 python3.11-venv
+    PY=$(find_python || true)
+  fi
+  [[ -n "$PY" ]] || die "serve Python 3.11 o più recente (trovato: $FOUND)."
+fi
+PYVER=$("$PY" -c "import sys; print(f'{sys.version_info[0]}.{sys.version_info[1]}')")
 if ! "$PY" -c "import venv, ensurepip" 2>/dev/null; then
-  if command -v apt-get >/dev/null && ask "Manca il modulo venv di Python. Lo installo con apt (python3-venv)?"; then
-    apt-get update -qq && apt-get install -y python3-venv
+  if command -v apt-get >/dev/null && ask "Manca il modulo venv di Python $PYVER. Lo installo con apt (python$PYVER-venv)?"; then
+    apt-get update -qq && apt-get install -y "python$PYVER-venv"
   else
-    die "manca il modulo venv di Python. Su Debian/Ubuntu: sudo apt install python3-venv"
+    die "manca il modulo venv di Python. Su Debian/Ubuntu: sudo apt install python$PYVER-venv"
   fi
 fi
+say "Uso Python $PYVER ($PY)"
 command -v ip >/dev/null || warn "comando «ip» non trovato (pacchetto iproute2): l'indirizzo del server andrà scelto a mano nella pagina di gestione."
 case "$(uname -m)" in
   x86_64|amd64|aarch64|arm64) ;;
@@ -78,6 +96,11 @@ say "Copio il programma in $OPT"
 install -m 644 "$SRC/podcore.py" "$SRC/server.py" "$SRC/requirements.txt" "$OPT/"
 mkdir -p "$OPT/web" && install -m 644 "$SRC/web/admin.html" "$OPT/web/"
 
+if [[ -x "$OPT/venv/bin/python" ]] && \
+   [[ "$("$OPT/venv/bin/python" -c "import sys; print(f'{sys.version_info[0]}.{sys.version_info[1]}')" 2>/dev/null)" != "$PYVER" ]]; then
+  say "Ricreo l'ambiente Python con Python $PYVER"
+  rm -rf "$OPT/venv"
+fi
 if [[ ! -x "$OPT/venv/bin/python" ]]; then
   say "Creo l'ambiente Python"
   "$PY" -m venv "$OPT/venv"
