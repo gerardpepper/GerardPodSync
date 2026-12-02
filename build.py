@@ -23,6 +23,7 @@ def main():
         "--collect-all", "yt_dlp_ejs",
         "--collect-all", "av",
         "--collect-data", "certifi",
+        "--add-data", os.path.join(HERE, "web") + os.pathsep + "web",   # pagina di gestione
         "--distpath", os.path.join(HERE, "dist"),
         "--workpath", os.path.join(HERE, "build"),
         "--specpath", os.path.join(HERE, "build"),

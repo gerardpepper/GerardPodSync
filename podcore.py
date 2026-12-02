@@ -1,5 +1,8 @@
 """Motore: legge canali/playlist YouTube, scarica l'audio e serve i feed RSS."""
+import base64
+import collections
 import hashlib
+import hmac
 import html
 import importlib.machinery
 import json
@@ -39,7 +42,8 @@ if FROZEN:
 import av  # noqa: E402
 import yt_dlp  # noqa: E402
 
-DATA = os.path.join(BASE, "data")
+WEB_DIR = os.path.join(getattr(sys, "_MEIPASS", BASE), "web")  # pagina di gestione (anche dentro l'exe)
+DATA = os.environ.get("GPS_DATA_DIR") or os.path.join(BASE, "data")  # su Linux la sceglie il servizio
 AUDIO = os.path.join(DATA, "audio")
 META = os.path.join(DATA, "feeds")
 CONFIG = os.path.join(DATA, "config.json")
@@ -49,25 +53,44 @@ CACHE_SECONDS = 2 * 3600  # un file audio viene cancellato 2 ore dopo l'ultima r
 SKIP_AVAILABILITY = {"subscriber_only", "premium_only", "needs_auth"}
 
 
-def log(msg):  # sostituita dalla GUI
-    print(time.strftime("%H:%M:%S"), msg, flush=True)
+LOG_LINES = collections.deque(maxlen=500)  # ultime righe del registro, lette dalla pagina web
+
+
+def log(msg):  # la finestra Windows la sostituisce con la sua
+    if sys.stdout:
+        print(msg, flush=True)  # su Linux finisce nel journal di systemd
 
 
 def _log(msg):
+    LOG_LINES.append((time.time(), msg))
     log(msg)
 
 
 # ---------------------------------------------------------------- utilità
 
-def find_node():
-    """node.exe serve a yt-dlp per risolvere le protezioni di YouTube."""
-    local = os.path.join(BIN, "node.exe")
+def find_js_runtime():
+    """Motore JavaScript per yt-dlp (serve a superare le protezioni di YouTube): (nome, percorso)."""
+    local = os.path.join(BIN, "node.exe")                     # versione portable Windows
     if os.path.exists(local):
-        return local
-    return shutil.which("node")
+        return "node", local
+    pydir = os.path.dirname(sys.executable)                   # deno installato con pip nello stesso venv
+    for name in ("deno", "deno.exe"):
+        if os.path.exists(os.path.join(pydir, name)):
+            return "deno", os.path.join(pydir, name)
+    try:
+        import deno  # pacchetto PyPI «deno»
+        return "deno", deno.find_deno_bin()
+    except Exception:  # noqa: BLE001
+        pass
+    if shutil.which("node"):
+        return "node", shutil.which("node")
+    if shutil.which("deno"):
+        return "deno", shutil.which("deno")
+    return None, None
 
 
-NODE = find_node()
+JS_NAME, JS_PATH = find_js_runtime()
+NODE = JS_PATH  # compatibilità con la finestra Windows
 
 
 def ydl_opts(**extra):
@@ -77,7 +100,7 @@ def ydl_opts(**extra):
         "noprogress": True,
         "fixup": "never",
         "http_headers": {"Accept-Language": "it-IT,it;q=0.9"},
-        "js_runtimes": {"node": {"path": NODE}} if NODE else {"deno": {}},
+        "js_runtimes": {JS_NAME: {"path": JS_PATH}} if JS_NAME else {"deno": {}},
     }
     opts.update(extra)
     return opts
@@ -142,16 +165,22 @@ def local_ips():
     found = []
     try:
         import subprocess
-        out = subprocess.run(
-            ["powershell", "-NoProfile", "-Command",
-             "Get-NetIPAddress -AddressFamily IPv4 | ForEach-Object { $_.InterfaceAlias + '|' + $_.IPAddress }"],
-            capture_output=True, text=True, timeout=15,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
-        for line in out.splitlines():
-            alias, _, ip = line.strip().rpartition("|")
+        if os.name == "nt":
+            out = subprocess.run(
+                ["powershell", "-NoProfile", "-Command",
+                 "Get-NetIPAddress -AddressFamily IPv4 | ForEach-Object { $_.InterfaceAlias + '|' + $_.IPAddress }"],
+                capture_output=True, text=True, timeout=15,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+            pairs = [line.strip().rpartition("|")[::2] for line in out.splitlines()]
+        else:  # Linux: «2: eth0    inet 192.168.1.5/24 brd ...»
+            out = subprocess.run(["ip", "-4", "-o", "addr", "show"], capture_output=True, text=True, timeout=15).stdout
+            pairs = [(m.group(1), m.group(2)) for m in re.finditer(r"^\d+:\s+(\S+)\s+inet\s+([\d.]+)", out, re.M)]
+        virtual_re = (r"vEthernet|Virtual|VMware|VirtualBox|WSL|Hyper-V|Bluetooth|"
+                      r"^docker|^br-|^veth|^virbr|^lxc|^cni|^flannel|^podman")
+        for alias, ip in pairs:
             if ip and not ip.startswith(("127.", "169.254.")):
-                virtual = re.search(r"vEthernet|Virtual|VMware|VirtualBox|WSL|Hyper-V|Bluetooth", alias, re.I)
-                found.append((1 if virtual else 0, 0 if re.search(r"Wi-?Fi|WLAN", alias, re.I) else 1, ip, alias))
+                virtual = re.search(virtual_re, alias, re.I)
+                found.append((1 if virtual else 0, 0 if re.search(r"Wi-?Fi|WLAN|^wl", alias, re.I) else 1, ip, alias))
     except Exception:  # noqa: BLE001
         pass
     found.sort()
@@ -168,6 +197,13 @@ def local_ips():
 
 
 _IPS = None
+
+
+def local_ips_cached():
+    global _IPS
+    if _IPS is None:
+        _IPS = local_ips()
+    return _IPS
 
 
 def local_ip(cfg=None):
@@ -426,6 +462,145 @@ class Engine:
         with _cfg_lock:
             self.cfg[key] = value
             save_config(self.cfg)
+
+    def rename_feed(self, fid, name):
+        """Cambia il nome mostrato; l'indirizzo del feed resta lo stesso."""
+        with _cfg_lock:
+            for f in self.cfg["feeds"]:
+                if f["id"] == fid:
+                    f["name"] = name.strip()
+            save_config(self.cfg)
+        self.on_change()
+
+    # --- password della pagina di gestione (salvata solo come hash)
+    def set_password(self, password):
+        if not password:
+            self.set_option("admin_password", None)
+            return
+        salt = secrets.token_bytes(16)
+        digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, 200_000)
+        self.set_option("admin_password", {"salt": salt.hex(), "hash": digest.hex()})
+
+    def has_password(self):
+        return bool(self.cfg.get("admin_password"))
+
+    def check_password(self, password):
+        p = self.cfg.get("admin_password")
+        if not p:
+            return False
+        digest = hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(p["salt"]), 200_000)
+        return hmac.compare_digest(digest.hex(), p["hash"])
+
+    def update_ytdlp(self):
+        """Aggiorna yt-dlp (serve riavviare il programma per usarlo). Ritorna il messaggio per l'utente."""
+        if FROZEN:
+            return "Installato: " + update_ytdlp_portable() + ". Riavvia il programma per usarlo."
+        import subprocess
+        r = subprocess.run([sys.executable, "-m", "pip", "install", "-U", "yt-dlp[default]"], capture_output=True,
+                           text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        if r.returncode != 0:
+            raise RuntimeError(r.stderr[-300:] or "pip non riuscito")
+        return "Componente YouTube aggiornato: riavvia il programma per usarlo."
+
+    @property
+    def supervised(self):
+        """Vero se gira come servizio systemd: in quel caso «riavvia» = uscire e lasciar ripartire systemd."""
+        return bool(os.environ.get("INVOCATION_ID"))
+
+    def api_state(self, host):
+        """Tutto quello che serve alla pagina di gestione, in un colpo solo."""
+        if host.split(":")[0] in ("127.0.0.1", "localhost", "[::1]") or self.cfg.get("host"):
+            host = f"{local_ip(self.cfg)}:{self.cfg['port']}"  # l'indirizzo da dare al telefono, non quello locale
+        feeds = []
+        for f in self.feeds():
+            st = self.store(f["id"])
+            level, short, long = self.feed_status(f["id"])
+            feeds.append({"id": f["id"], "name": f.get("name") or st.data["title"] or f["id"],
+                          "kind": "Playlist" if "list=" in f["url"] else "Canale", "url": f["url"],
+                          "episodes": len(st.data["episodes"]), "feed_url": f"http://{host}/feed/{f['id']}.xml",
+                          "status": {"level": level, "text": short, "detail": long}})
+        transfers = [{k: v for k, v in t.items() if k != "last"} for t in self.transfers.snapshot()]
+        return {
+            "app": "Gerard Podcast Sync", "feeds": feeds, "transfers": transfers,
+            "log": [[time.strftime("%H:%M:%S", time.localtime(ts)), m] for ts, m in list(LOG_LINES)[-200:]],
+            "status": self.status, "next_check": self.next_check,
+            "settings": {"port": self.cfg["port"], "refresh_minutes": self.cfg["refresh_minutes"],
+                         "host": self.cfg.get("host") or "", "addresses": [list(x) for x in local_ips_cached()],
+                         "has_password": self.has_password()},
+            "ytdlp": yt_dlp.version.__version__, "supervised": self.supervised, "platform": sys.platform,
+        }
+
+    def api_post(self, path, body, handler):
+        """Azioni richieste dalla pagina di gestione. ValueError = messaggio da mostrare all'utente."""
+        m = re.fullmatch(r"/api/feeds/([\w@-]+)/(rename|refresh|delete)", path)
+        if m:
+            fid, action = m.groups()
+            f = self.feed(fid)
+            if not f:
+                raise ValueError("Feed non trovato.")
+            name = f.get("name") or fid
+            if action == "rename":
+                self.rename_feed(fid, str(body.get("name", "")))
+                _log(f"Nome cambiato: «{name}» → «{body.get('name', '')}»")
+            elif action == "refresh":
+                _log(f"Cerco nuove puntate di «{name}»…")
+                self.refresh_feed_async(fid)
+            else:
+                self.remove_feed(fid, delete_files=True)
+                _log(f"Rimosso «{name}»")
+            return {"ok": True}
+        if path == "/api/feeds":
+            res = self.prepare_feed(str(body.get("url", "")), str(body.get("name", "")))
+            self.add_feed(res)
+            _log(f"Aggiunto «{res['name']}» - lettura puntate in corso…")
+            return {"ok": True, "id": res["id"], "name": res["name"], "duplicate": res["duplicate"]}
+        if path == "/api/refresh-all":
+            _log("Cerco nuove puntate in tutti i feed…")
+            self.refresh_now()
+            return {"ok": True}
+        if path == "/api/settings":
+            if "refresh_minutes" in body:
+                v = int(body["refresh_minutes"])
+                if not 5 <= v <= 1440:
+                    raise ValueError("L'intervallo deve essere tra 5 e 1440 minuti.")
+                self.set_option("refresh_minutes", v)
+            if "host" in body:
+                self.set_option("host", str(body["host"]).strip() or None)
+            if "port" in body:
+                port = int(body["port"])
+                if not 1024 <= port <= 65535:
+                    raise ValueError("La porta deve essere tra 1024 e 65535.")
+                if port != self.cfg["port"]:
+                    probe = socket.socket()
+                    try:
+                        probe.bind(("0.0.0.0", port))
+                    except OSError:
+                        raise ValueError(f"La porta {port} è già usata da un altro programma.")
+                    finally:
+                        probe.close()
+                    # la risposta parte prima del cambio, altrimenti la pagina non la riceverebbe
+                    threading.Timer(0.5, lambda: self.change_port(port)).start()
+                    return {"ok": True, "new_port": port}
+            return {"ok": True}
+        if path == "/api/password":
+            pwd = str(body.get("password", ""))
+            if pwd and len(pwd) < 6:
+                raise ValueError("La password deve avere almeno 6 caratteri.")
+            self.set_password(pwd)
+            _log("Password della pagina di gestione " + ("impostata" if pwd else "rimossa"))
+            return {"ok": True}
+        if path == "/api/update-ytdlp":
+            _log("Aggiornamento del componente YouTube in corso…")
+            msg = self.update_ytdlp()
+            _log(msg)
+            return {"ok": True, "message": msg}
+        if path == "/api/restart":
+            if not self.supervised:
+                raise ValueError("Il riavvio da qui funziona solo quando il programma gira come servizio.")
+            _log("Riavvio del servizio…")
+            threading.Timer(0.5, lambda: os._exit(0)).start()  # systemd lo fa ripartire
+            return {"ok": True}
+        raise ValueError("Azione sconosciuta.")
 
     def feed_url(self, fid, host=None):
         host = host or f"{local_ip(self.cfg)}:{self.cfg['port']}"
@@ -719,13 +894,78 @@ class Engine:
             def do_HEAD(self):
                 self.do_GET(head=True)
 
+            # --- accesso alla pagina di gestione
+            def _is_local(self):
+                return self.client_address[0] in ("127.0.0.1", "::1")
+
+            def _authorized(self):
+                """Dal PC stesso sempre; dalla rete solo con la password (se non è impostata, mai)."""
+                if self._is_local():
+                    return True
+                auth = self.headers.get("Authorization") or ""
+                if engine.has_password() and auth.startswith("Basic "):
+                    try:
+                        _user, _, pwd = base64.b64decode(auth[6:]).decode("utf-8").partition(":")
+                    except (ValueError, UnicodeDecodeError):
+                        pwd = ""
+                    if engine.check_password(pwd):
+                        return True
+                    time.sleep(1)  # rallenta chi prova password a caso
+                if engine.has_password():
+                    body = "Password richiesta".encode()
+                    self.send_response(401)
+                    self.send_header("WWW-Authenticate", 'Basic realm="Gerard Podcast Sync", charset="UTF-8"')
+                    self.send_header("Content-Type", "text/plain; charset=utf-8")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                else:
+                    msg = ("<!doctype html><meta charset=utf-8><body style='font-family:sans-serif;padding:20px'>"
+                           "<h2>Gestione non disponibile da questo dispositivo</h2>"
+                           "<p>Per usare la pagina di gestione da un altro dispositivo imposta prima una password.<br>"
+                           "Su Linux: <code>sudo gerard-podsync password</code><br>"
+                           "Su Windows: apri la pagina dal PC stesso e impostala nelle Impostazioni.</p>")
+                    self._send(403, "text/html; charset=utf-8", msg.encode(), False)
+                return False
+
+            def _json(self, obj, code=200):
+                self._send(code, "application/json; charset=utf-8", json.dumps(obj).encode(), False)
+
+            def do_POST(self):
+                path = urllib.parse.urlparse(self.path).path
+                if not path.startswith("/api/"):
+                    return self._send(404, "text/plain", b"not found", False)
+                if not self._authorized():
+                    return
+                if self.headers.get("X-GPS") != "1":  # blocca richieste fatte da altri siti (CSRF)
+                    return self._json({"error": "richiesta non valida"}, 400)
+                try:
+                    length = int(self.headers.get("Content-Length") or 0)
+                    body = json.loads(self.rfile.read(length) or b"{}") if length else {}
+                    return self._json(engine.api_post(path, body, self))
+                except ValueError as ex:
+                    return self._json({"error": str(ex)}, 400)
+                except Exception as ex:  # noqa: BLE001
+                    _log(f"Errore nella gestione ({path}): {ex}")
+                    return self._json({"error": str(ex)}, 500)
+
             def do_GET(self, head=False):
                 host = self.headers.get("Host") or f"{local_ip(engine.cfg)}:{engine.cfg['port']}"
                 path = urllib.parse.urlparse(self.path).path
-                if self.client_address[0] != "127.0.0.1":
-                    what = "feed" if path.startswith("/feed/") else "audio" if path.startswith("/audio/") else "pagina"
+                if not self._is_local() and path.startswith(("/feed/", "/audio/")):
+                    what = "feed" if path.startswith("/feed/") else "audio"
                     _log(f"Richiesta {what} da {self.client_address[0]} ({self.command} {path})")
                 try:
+                    if path in ("/admin", "/admin/"):
+                        if self._authorized():
+                            with open(os.path.join(WEB_DIR, "admin.html"), "rb") as fh:
+                                page = fh.read()
+                            self._send(200, "text/html; charset=utf-8", page, head)
+                        return
+                    if path == "/api/state":
+                        if self._authorized():
+                            self._json(engine.api_state(host))
+                        return
                     if path in ("/", "/index.html"):
                         return self._send(200, "text/html; charset=utf-8", engine.index_html(host).encode(), head)
                     m = re.fullmatch(r"/feed/([\w@-]+)\.xml", path)
@@ -859,6 +1099,7 @@ class Engine:
                 f"<title>Gerard Podcast Sync</title><body style='font-family:sans-serif;padding:16px'>"
                 f"<h2>Gerard Podcast Sync</h2><p>Copia l'indirizzo del feed e aggiungilo alla tua app di podcast (di solito: Aggiungi podcast &rarr; tramite URL).</p>"
                 f"<ul>{rows or '<li>Nessun feed</li>'}</ul>"
+                f"<p><a href='/admin'>Pagina di gestione &rarr;</a></p>"
                 f"<p style='color:#888;font-size:12px'>yt-dlp {yt_dlp.version.__version__} "
                 f"({'cartella lib' if os.path.abspath(yt_dlp.__file__).startswith(LIB) else 'interno'})</p>")
 

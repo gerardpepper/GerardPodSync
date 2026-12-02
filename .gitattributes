@@ -1,0 +1,4 @@
+# gli script per Linux devono avere fine riga LF anche se il repository viene aperto su Windows
+*.sh text eol=lf
+*.py text eol=lf
+*.html text eol=lf

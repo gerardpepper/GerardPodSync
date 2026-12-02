@@ -1,0 +1,4 @@
+yt-dlp[default]
+av
+# motore JavaScript per yt-dlp su Linux (su Windows la versione portable usa node.exe)
+deno; sys_platform != "win32"

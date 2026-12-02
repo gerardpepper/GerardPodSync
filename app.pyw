@@ -376,7 +376,7 @@ class App:
         self.root, self.eng = root, engine
         self.logq = queue.Queue()
         self._dirty = True
-        podcore.log = self._log
+        podcore.log = self._show_log
         engine.on_change = self._mark_dirty
 
         root.title(APP_NAME)
@@ -403,7 +403,10 @@ class App:
         self.port.set(engine.cfg["port"])
         self.port.pack(side="left", padx=4)
         ttk.Button(top, text="Applica", command=self.apply_port).pack(side="left")
-        ttk.Button(top, text="Apri pagina feed", command=self.open_page).pack(side="right")
+        b = ttk.Button(top, text="Apri pagina web", command=self.open_page)
+        b.pack(side="right")
+        Tooltip(b, "Apre nel browser la pagina di gestione: le stesse funzioni di questa finestra.\n"
+                   "Impostando una password (nelle Impostazioni della pagina) la puoi aprire anche dal telefono.")
 
         self.list = FeedList(root, on_refresh=self.refresh_one, on_edit=self.edit, on_copy=self.copy,
                              on_remove=self.remove)
@@ -447,8 +450,11 @@ class App:
         self.tick()
 
     # --- helpers
-    def _log(self, msg):
+    def _show_log(self, msg):
         self.logq.put(time.strftime("%H:%M:%S ") + msg)
+
+    def _log(self, msg):
+        podcore._log(msg)  # così le righe finiscono anche nel registro della pagina web
 
     def _mark_dirty(self):
         self._dirty = True
@@ -572,7 +578,7 @@ class App:
         self.refresh_view()
 
     def open_page(self):
-        webbrowser.open(f"http://127.0.0.1:{self.eng.cfg['port']}/")
+        webbrowser.open(f"http://127.0.0.1:{self.eng.cfg['port']}/admin")
 
     def save_every(self):
         try:

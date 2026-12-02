@@ -1,0 +1,455 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gerard Podcast Sync</title>
+<style>
+  :root {
+    --bg: #f3f4f6; --panel: #ffffff; --line: #d9dde3; --head: #eef0f3; --alt: #f8f9fb; --sel: #dbe9fb;
+    --text: #1f2328; --muted: #6b7280; --link: #1a4f8b; --accent: #2f6fde;
+    --blue: #7fb0f5; --green: #76cc86; --red: #f0a0a0; --orange: #f3c76b; --track: #e9ecef;
+    --ok: #2e8b3e; --err: #c62828; --warn: #b06f00; --busy: #1a4f8b;
+    --dot-ok: #2e9e44; --dot-busy: #2f6fde; --dot-err: #c62828;
+    --btn: #ffffff; --btn-hover: #e8eefb; --danger-hover: #fbdada; --tip: #2b2b2b;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #1c1d20; --panel: #26282c; --line: #3a3d43; --head: #2f3237; --alt: #2a2c31; --sel: #2c3f5c;
+      --text: #e6e7e9; --muted: #9aa0a8; --link: #8db8f2; --accent: #5b93ea;
+      --blue: #3f6fb8; --green: #3d8a4c; --red: #8a3b3b; --orange: #8a6a22; --track: #3a3d43;
+      --ok: #6fcf7f; --err: #ef8a8a; --warn: #e0b050; --busy: #8db8f2;
+      --btn: #2f3237; --btn-hover: #384152; --danger-hover: #4a2c2c; --tip: #0e0f10;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.4 "Segoe UI", system-ui, -apple-system, Roboto, sans-serif; }
+  .wrap { max-width: 1200px; margin: 0 auto; padding: 16px; }
+  header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
+  header h1 { font-size: 20px; margin: 0; flex: 1 1 auto; }
+  header .sub { color: var(--muted); font-size: 13px; width: 100%; margin-top: -6px; }
+  h2 { font-size: 15px; margin: 22px 0 8px; display: flex; align-items: center; gap: 10px; }
+  h2 .spacer { flex: 1; }
+  button, .btn { font: inherit; color: var(--text); background: var(--btn); border: 1px solid var(--line); border-radius: 6px;
+                 padding: 6px 12px; cursor: pointer; }
+  button:hover { background: var(--btn-hover); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.primary:hover { filter: brightness(1.08); }
+  button:disabled { opacity: .55; cursor: default; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  table { width: 100%; border-collapse: collapse; }
+  th { background: var(--head); text-align: left; font-weight: 600; padding: 8px 10px; font-size: 13px; white-space: nowrap; }
+  td { padding: 8px 10px; border-top: 1px solid var(--line); vertical-align: middle; }
+  tbody tr:nth-child(even) td { background: var(--alt); }
+  td.num { text-align: center; }
+  .empty { padding: 18px; text-align: center; color: var(--muted); }
+  .url { color: var(--link); word-break: break-all; font-size: 13px; }
+  .status { display: flex; gap: 6px; align-items: flex-start; white-space: pre-line; font-size: 13px; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; flex: none; margin-top: 5px; }
+  .lv-idle .dot, .lv-send .dot { background: var(--dot-ok); } .lv-busy .dot { background: var(--dot-busy); } .lv-error .dot { background: var(--dot-err); }
+  .lv-busy { color: var(--busy); } .lv-send { color: var(--ok); } .lv-error { color: var(--err); } .lv-idle { color: var(--text); }
+  .actions { white-space: nowrap; text-align: right; }
+  .icon { background: none; border: none; padding: 6px; border-radius: 6px; color: var(--link); line-height: 0; position: relative; }
+  .icon:hover { background: var(--btn-hover); }
+  .icon.danger { color: var(--err); } .icon.danger:hover { background: var(--danger-hover); }
+  .icon.done { color: var(--ok); }
+  .icon svg { width: 19px; height: 19px; }
+  [data-tip] { position: relative; }
+  [data-tip]:hover::after { content: attr(data-tip); position: absolute; top: calc(100% + 6px); right: 0; z-index: 10;
+    background: var(--tip); color: #fff; padding: 5px 9px; border-radius: 5px; font-size: 12px; line-height: 1.35;
+    white-space: pre; pointer-events: none; text-align: left; }
+  .status[data-tip]:hover::after { left: 0; right: auto; }
+  .bar { position: relative; height: 20px; min-width: 190px; background: var(--track); border-radius: 4px; overflow: hidden; }
+  .bar > i { position: absolute; inset: 0 auto 0 0; width: 0; transition: width .4s; }
+  .bar.yt > i { background: var(--blue); } .bar.up > i { background: var(--green); }
+  .bar.err > i { background: var(--red); } .bar.warn > i { background: var(--orange); }
+  .bar > span { position: relative; display: block; text-align: center; font-size: 12px; line-height: 20px; white-space: nowrap; }
+  .dev { color: var(--muted); font-size: 12px; white-space: pre-line; }
+  .st-ok { color: var(--ok); } .st-err { color: var(--err); } .st-warn { color: var(--warn); }
+  #log { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px; height: 220px; overflow: auto;
+         font: 12px/1.5 Consolas, "SF Mono", Menlo, monospace; white-space: pre-wrap; margin: 0; }
+  #log .t { color: var(--muted); }
+  details.panel { padding: 0; }
+  details summary { cursor: pointer; padding: 10px 14px; font-weight: 600; }
+  .settings { display: grid; grid-template-columns: max-content 1fr; gap: 10px 14px; padding: 4px 14px 14px; align-items: center; }
+  .settings .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .hint { color: var(--muted); font-size: 12px; }
+  input, select { font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; }
+  input[type=number] { width: 100px; }
+  dialog { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--text); padding: 18px; width: min(520px, 92vw); }
+  dialog::backdrop { background: rgba(0,0,0,.35); }
+  dialog h3 { margin: 0 0 12px; font-size: 16px; }
+  dialog label { display: block; margin: 10px 0 4px; font-size: 13px; }
+  dialog input { width: 100%; }
+  dialog .buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+  .error { color: var(--err); font-size: 13px; margin-top: 8px; min-height: 1em; }
+  #toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: var(--tip); color: #fff;
+           padding: 8px 14px; border-radius: 6px; opacity: 0; transition: opacity .25s; pointer-events: none; z-index: 50; }
+  #toast.show { opacity: 1; }
+  #offline { display: none; background: #fdecea; color: #8a1c1c; border: 1px solid #f5c2c0; padding: 8px 12px; border-radius: 6px; margin-bottom: 10px; }
+  /* telefono: tabelle trasformate in schede */
+  @media (max-width: 760px) {
+    .wrap { padding: 12px; }
+    table.cards thead { display: none; }
+    table.cards, table.cards tbody, table.cards tr, table.cards td { display: block; width: 100%; }
+    table.cards tr { border-top: 1px solid var(--line); padding: 8px 0; }
+    table.cards td { border: none; padding: 3px 12px; }
+    table.cards td[data-label]::before { content: attr(data-label); display: block; font-size: 11px; color: var(--muted); }
+    table.cards td.num { text-align: left; }
+    .actions { text-align: left; }
+    .settings { grid-template-columns: 1fr; }
+    [data-tip]:hover::after { display: none; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div id="offline">Il programma non risponde: è spento oppure è cambiata la porta. Riprovo…</div>
+  <header>
+    <h1>Gerard Podcast Sync</h1>
+    <button class="primary" id="btn-add">Aggiungi…</button>
+    <button id="btn-refresh-all" data-tip="Cerca subito nuove puntate in tutti i feed">Aggiorna tutti</button>
+    <div class="sub" id="sub"></div>
+  </header>
+
+  <div class="panel">
+    <table class="cards" id="feeds">
+      <thead><tr><th>Nome</th><th>Tipo</th><th>Puntate</th><th>Stato</th><th>Indirizzo del feed</th><th></th></tr></thead>
+      <tbody></tbody>
+    </table>
+    <div class="empty" id="feeds-empty" hidden>Nessun feed: premi «Aggiungi…» per inserire un canale o una playlist.</div>
+  </div>
+
+  <h2>Trasferimenti in corso</h2>
+  <div class="panel">
+    <table class="cards" id="transfers">
+      <thead><tr><th>Puntata</th><th>Dispositivo</th><th>Download da YouTube</th><th>Invio al dispositivo</th><th>Stato</th></tr></thead>
+      <tbody></tbody>
+    </table>
+    <div class="empty" id="transfers-empty">Nessun trasferimento in corso. Le puntate compaiono qui quando un'app di podcast le richiede.</div>
+  </div>
+
+  <h2>Registro</h2>
+  <pre id="log"></pre>
+
+  <h2>Impostazioni</h2>
+  <details class="panel" id="settings-box">
+    <summary>Mostra impostazioni</summary>
+    <div class="settings">
+      <div>Indirizzo del server</div>
+      <div class="row"><select id="set-host"></select>
+        <span class="hint">l'indirizzo che finisce nei link dei feed</span></div>
+
+      <div>Porta</div>
+      <div class="row"><input type="number" id="set-port" min="1024" max="65535"><button id="btn-port">Applica</button>
+        <span class="hint">se la cambi, i feed nell'app di podcast vanno reinseriti</span></div>
+
+      <div>Controlla nuove puntate ogni</div>
+      <div class="row"><input type="number" id="set-every" min="5" max="1440"> minuti <button id="btn-every">Applica</button></div>
+
+      <div>Password della gestione</div>
+      <div class="row"><input type="password" id="set-pwd" placeholder="nuova password" autocomplete="new-password">
+        <button id="btn-pwd">Imposta</button><button id="btn-pwd-clear">Rimuovi</button>
+        <span class="hint" id="pwd-hint"></span></div>
+
+      <div>Componente YouTube</div>
+      <div class="row"><span id="ytdlp-ver"></span><button id="btn-ytdlp"
+        data-tip="Scarica l'ultima versione di yt-dlp, il componente che legge i video da YouTube.&#10;YouTube cambia spesso: se le puntate smettono di scaricarsi, premi qui e riavvia.">Aggiorna</button>
+        <button id="btn-restart" hidden>Riavvia il servizio</button></div>
+    </div>
+  </details>
+</div>
+
+<dialog id="dlg-add">
+  <h3>Aggiungi canale o playlist</h3>
+  <label for="add-url">Link del canale o della playlist YouTube</label>
+  <input id="add-url" placeholder="https://www.youtube.com/@canale oppure link di una playlist">
+  <label for="add-name">Nome (vuoto = automatico)</label>
+  <input id="add-name">
+  <div class="error" id="add-error"></div>
+  <div class="buttons"><button id="add-cancel">Annulla</button><button class="primary" id="add-ok">Aggiungi</button></div>
+</dialog>
+
+<dialog id="dlg-rename">
+  <h3>Modifica nome</h3>
+  <label for="ren-name">Nome del feed (l'indirizzo non cambia)</label>
+  <input id="ren-name">
+  <div class="error" id="ren-error"></div>
+  <div class="buttons"><button id="ren-cancel">Annulla</button><button class="primary" id="ren-ok">Salva</button></div>
+</dialog>
+
+<div id="toast"></div>
+
+<script>
+"use strict";
+const $ = (s) => document.querySelector(s);
+const ICONS = {
+  refresh: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg>',
+  edit: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></svg>',
+  copy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg>',
+  done: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5 9-10"/></svg>',
+  trash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>',
+};
+let state = null;
+let renaming = null;
+
+function esc(s) { return String(s ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
+function mb(n) { return (n / 1048576).toFixed(1) + " MB"; }
+function toast(msg) { const t = $("#toast"); t.textContent = msg; t.classList.add("show"); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("show"), 2200); }
+
+async function api(path, body) {
+  const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json", "X-GPS": "1" },
+                                body: JSON.stringify(body || {}) });
+  let data = {};
+  try { data = await r.json(); } catch (e) { /* risposta vuota */ }
+  if (!r.ok || data.error) throw new Error(data.error || ("Errore " + r.status));
+  return data;
+}
+
+async function copyText(text) {
+  if (navigator.clipboard && window.isSecureContext) {
+    try { await navigator.clipboard.writeText(text); return; } catch (e) { /* si prova il metodo classico */ }
+  }
+  // su http da un altro dispositivo l'API moderna non c'è: metodo classico
+  const ta = document.createElement("textarea");
+  ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
+  document.body.appendChild(ta); ta.select(); document.execCommand("copy"); ta.remove();
+}
+
+// ---------------------------------------------------------------- feed
+function feedRow(f) {
+  const tr = document.createElement("tr");
+  tr.dataset.id = f.id;
+  tr.innerHTML = `
+    <td data-label="Nome" class="c-name"></td>
+    <td data-label="Tipo" class="c-kind"></td>
+    <td data-label="Puntate" class="num c-eps"></td>
+    <td data-label="Stato"><div class="status c-status"><span class="dot"></span><span class="c-stext"></span></div></td>
+    <td data-label="Indirizzo del feed" class="url c-url"></td>
+    <td class="actions">
+      <button class="icon" data-act="refresh" data-tip="Cerca subito nuove puntate di questo feed">${ICONS.refresh}</button>
+      <button class="icon" data-act="edit" data-tip="Modifica il nome del feed (l'indirizzo non cambia)">${ICONS.edit}</button>
+      <button class="icon" data-act="copy" data-tip="Copia l'indirizzo del feed negli appunti">${ICONS.copy}</button>
+      <button class="icon danger" data-act="delete" data-tip="Rimuovi questo feed">${ICONS.trash}</button>
+    </td>`;
+  tr.addEventListener("click", (ev) => { const b = ev.target.closest("button[data-act]"); if (b) feedAction(f.id, b.dataset.act, b); });
+  return tr;
+}
+
+function setText(el, text) { if (el.textContent !== String(text)) el.textContent = text; }
+
+function renderFeeds(feeds) {
+  const body = $("#feeds tbody");
+  const seen = new Set();
+  feeds.forEach((f, i) => {
+    seen.add(f.id);
+    let tr = body.querySelector(`tr[data-id="${CSS.escape(f.id)}"]`) || feedRow(f);
+    if (body.children[i] !== tr) body.insertBefore(tr, body.children[i] || null);
+    setText(tr.querySelector(".c-name"), f.name);
+    setText(tr.querySelector(".c-kind"), f.kind);
+    setText(tr.querySelector(".c-eps"), f.episodes);
+    setText(tr.querySelector(".c-url"), f.feed_url);
+    const st = tr.querySelector(".c-status");
+    st.className = "status c-status lv-" + f.status.level;
+    setText(tr.querySelector(".c-stext"), f.status.text);
+    st.dataset.tip = f.status.detail;
+  });
+  [...body.children].forEach((tr) => { if (!seen.has(tr.dataset.id)) tr.remove(); });
+  $("#feeds-empty").hidden = feeds.length > 0;
+}
+
+async function feedAction(id, act, btn) {
+  const f = state.feeds.find((x) => x.id === id);
+  if (!f) return;
+  try {
+    if (act === "copy") {
+      await copyText(f.feed_url);
+      btn.innerHTML = ICONS.done; btn.classList.add("done"); btn.dataset.tip = "Copiato!";
+      setTimeout(() => { btn.innerHTML = ICONS.copy; btn.classList.remove("done"); btn.dataset.tip = "Copia l'indirizzo del feed negli appunti"; }, 1500);
+      toast("Indirizzo copiato");
+    } else if (act === "refresh") {
+      await api(`/api/feeds/${encodeURIComponent(id)}/refresh`); toast("Controllo avviato");
+    } else if (act === "edit") {
+      renaming = id; $("#ren-name").value = f.name; $("#ren-error").textContent = ""; $("#dlg-rename").showModal(); $("#ren-name").focus();
+    } else if (act === "delete") {
+      if (!confirm(`Rimuovere «${f.name}»?\nSe lo avevi aggiunto alla tua app di podcast, smetterà di aggiornarsi.`)) return;
+      await api(`/api/feeds/${encodeURIComponent(id)}/delete`); toast("Feed rimosso"); poll();
+    }
+  } catch (e) { alert(e.message); }
+}
+
+// ---------------------------------------------------------------- trasferimenti
+function bar(cls, frac, text) {
+  return `<div class="bar ${cls}"><i style="width:${Math.max(0, Math.min(1, frac)) * 100}%"></i><span>${esc(text)}</span></div>`;
+}
+
+function transferCells(t) {
+  const y = t.yt;
+  let ytBar;
+  if (y.state === "errore") ytBar = bar("yt err", 1, "errore");
+  else if (y.state === "pronto") ytBar = bar("yt", 1, y.total ? `pronto · ${mb(y.total)}` : "pronto");
+  else if (y.state === "preparazione") ytBar = bar("yt", 1, "preparo il file audio…");
+  else if (y.total) {
+    const f = y.done / y.total;
+    ytBar = bar("yt", f, `${Math.round(f * 100)}% · ${mb(y.done)} di ${mb(y.total)}` + (y.speed ? ` · ${(y.speed / 1048576).toFixed(1)} MB/s` : ""));
+  } else ytBar = bar("yt", 0, y.state === "download" ? "contatto YouTube…" : "—");
+
+  let upBar;
+  if (t.size) {
+    const f = t.pos / t.size;
+    upBar = bar(t.state === "interrotto" ? "up warn" : "up", f,
+      `${Math.round(f * 100)}% · ${mb(t.pos)} di ${mb(t.size)}` + (t.up_speed ? ` · ${(t.up_speed / 1048576).toFixed(1)} MB/s` : ""));
+  } else upBar = bar("up", 0, "in attesa");
+
+  let st, cls = "";
+  if (y.state === "errore") { st = "Errore nel download da YouTube"; cls = "st-err"; }
+  else if (t.state === "completato") { st = "Completato"; cls = "st-ok"; }
+  else if (t.state === "interrotto") { st = "Interrotto dal dispositivo"; cls = "st-warn"; }
+  else if (t.state === "invio") st = "Invio al dispositivo";
+  else if (y.state === "download") st = "Scarico da YouTube";
+  else if (y.state === "preparazione") st = "Preparo il file audio";
+  else st = "In attesa del dispositivo";
+  return `<td data-label="Puntata"><span data-tip="${esc(t.title + "\n" + t.feed)}">${esc(t.title)}</span></td>
+          <td data-label="Dispositivo" class="dev">${esc(t.ip + (t.client ? "\n" + t.client : ""))}</td>
+          <td data-label="Download da YouTube">${ytBar}</td>
+          <td data-label="Invio al dispositivo">${upBar}</td>
+          <td data-label="Stato" class="${cls}">${st}</td>`;
+}
+
+function renderTransfers(list) {
+  const body = $("#transfers tbody");
+  const keys = new Set();
+  list.forEach((t, i) => {
+    const key = `${t.ip}|${t.fid}|${t.vid}`;
+    keys.add(key);
+    let tr = [...body.children].find((r) => r.dataset.key === key);
+    if (!tr) { tr = document.createElement("tr"); tr.dataset.key = key; }
+    const html = transferCells(t);
+    if (tr._html !== html) { tr.innerHTML = html; tr._html = html; }
+    if (body.children[i] !== tr) body.insertBefore(tr, body.children[i] || null);
+  });
+  [...body.children].forEach((tr) => { if (!keys.has(tr.dataset.key)) tr.remove(); });
+  $("#transfers-empty").hidden = list.length > 0;
+}
+
+// ---------------------------------------------------------------- registro e impostazioni
+let lastLog = "";
+function renderLog(lines) {
+  const sig = lines.length + "|" + (lines.length ? lines[lines.length - 1].join(" ") : "");
+  if (sig === lastLog) return;
+  lastLog = sig;
+  const box = $("#log");
+  const atBottom = box.scrollTop + box.clientHeight >= box.scrollHeight - 30;
+  box.innerHTML = lines.map(([t, m]) => `<span class="t">${esc(t)}</span> ${esc(m)}`).join("\n");
+  if (atBottom) box.scrollTop = box.scrollHeight;
+}
+
+let settingsFilled = false;
+function renderSettings(s, st) {
+  const sel = $("#set-host");
+  const opts = [["", "automatico"]].concat(s.addresses.map(([ip, alias]) => [ip, alias ? `${ip} (${alias})` : ip]));
+  const sig = JSON.stringify(opts) + s.host;
+  if (sel._sig !== sig) {
+    sel.innerHTML = opts.map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join("");
+    sel.value = s.host; sel._sig = sig;
+  }
+  if (!settingsFilled) { $("#set-port").value = s.port; $("#set-every").value = s.refresh_minutes; settingsFilled = true; }
+  setText($("#pwd-hint"), s.has_password ? "password impostata: la gestione è accessibile da tutta la rete"
+                                         : "nessuna password: la gestione si apre solo dal computer stesso");
+  setText($("#ytdlp-ver"), "yt-dlp " + st.ytdlp);
+  $("#btn-restart").hidden = !st.supervised;
+}
+
+// ---------------------------------------------------------------- ciclo di aggiornamento
+let failures = 0;
+async function poll() {
+  try {
+    const r = await fetch("/api/state", { cache: "no-store" });
+    if (!r.ok) throw new Error(r.status);
+    state = await r.json();
+    failures = 0; $("#offline").style.display = "none";
+    renderFeeds(state.feeds);
+    renderTransfers(state.transfers);
+    renderLog(state.log);
+    renderSettings(state.settings, state);
+    setText($("#sub"), state.status || "");
+  } catch (e) {
+    if (++failures >= 3) $("#offline").style.display = "block";
+  }
+}
+setInterval(poll, 1000);
+poll();
+
+// ---------------------------------------------------------------- pulsanti
+$("#btn-refresh-all").onclick = async () => { try { await api("/api/refresh-all"); toast("Controllo avviato"); } catch (e) { alert(e.message); } };
+
+$("#btn-add").onclick = () => { $("#add-url").value = ""; $("#add-name").value = ""; $("#add-error").textContent = ""; $("#dlg-add").showModal(); $("#add-url").focus(); };
+$("#add-cancel").onclick = () => $("#dlg-add").close();
+$("#add-ok").onclick = async () => {
+  const url = $("#add-url").value.trim();
+  if (!url) { $("#add-error").textContent = "Inserisci il link."; return; }
+  const ok = $("#add-ok"); ok.disabled = true; ok.textContent = "Controllo il link…"; $("#add-error").textContent = "";
+  try {
+    const res = await api("/api/feeds", { url, name: $("#add-name").value.trim() });
+    $("#dlg-add").close();
+    await poll();
+    if (res.duplicate) {
+      const f = (state && state.feeds.find((x) => x.id === res.id)) || {};
+      alert(`Esiste già un feed chiamato «${res.name}».\n\nL'ho aggiunto comunque, con un indirizzo diverso:\n${f.feed_url || res.id}`);
+    } else toast(`Aggiunto «${res.name}»`);
+  } catch (e) { $("#add-error").textContent = e.message; }
+  finally { ok.disabled = false; ok.textContent = "Aggiungi"; }
+};
+$("#add-url").addEventListener("keydown", (e) => { if (e.key === "Enter") $("#add-ok").click(); });
+$("#add-name").addEventListener("keydown", (e) => { if (e.key === "Enter") $("#add-ok").click(); });
+
+$("#ren-cancel").onclick = () => $("#dlg-rename").close();
+$("#ren-ok").onclick = async () => {
+  try { await api(`/api/feeds/${encodeURIComponent(renaming)}/rename`, { name: $("#ren-name").value.trim() }); $("#dlg-rename").close(); poll(); }
+  catch (e) { $("#ren-error").textContent = e.message; }
+};
+$("#ren-name").addEventListener("keydown", (e) => { if (e.key === "Enter") $("#ren-ok").click(); });
+
+$("#set-host").onchange = async (e) => {
+  try { await api("/api/settings", { host: e.target.value });
+        toast("Indirizzo salvato: se avevi già aggiunto i feed all'app di podcast, reinseriscili"); poll(); }
+  catch (err) { alert(err.message); }
+};
+$("#btn-every").onclick = async () => {
+  try { await api("/api/settings", { refresh_minutes: Number($("#set-every").value) }); toast("Intervallo salvato"); }
+  catch (e) { alert(e.message); }
+};
+$("#btn-port").onclick = async () => {
+  const port = Number($("#set-port").value);
+  if (!confirm(`Spostare il programma sulla porta ${port}?\nGli indirizzi dei feed cambiano: nell'app di podcast vanno reinseriti.\nSe hai una regola nel firewall per la vecchia porta, va aggiornata.`)) return;
+  try {
+    const res = await api("/api/settings", { port });
+    if (res.new_port) {
+      toast("Porta cambiata: riapro la pagina sul nuovo indirizzo…");
+      setTimeout(() => { location.href = `${location.protocol}//${location.hostname}:${res.new_port}/admin`; }, 1500);
+    }
+  } catch (e) { alert(e.message); }
+};
+$("#btn-pwd").onclick = async () => {
+  const pwd = $("#set-pwd").value;
+  if (pwd.length < 6) { alert("La password deve avere almeno 6 caratteri."); return; }
+  try { await api("/api/password", { password: pwd }); $("#set-pwd").value = ""; toast("Password impostata"); poll(); }
+  catch (e) { alert(e.message); }
+};
+$("#btn-pwd-clear").onclick = async () => {
+  if (!confirm("Rimuovere la password?\nLa pagina di gestione si potrà aprire solo dal computer su cui gira il programma.")) return;
+  try { await api("/api/password", { password: "" }); toast("Password rimossa"); poll(); } catch (e) { alert(e.message); }
+};
+$("#btn-ytdlp").onclick = async (ev) => {
+  const b = ev.currentTarget; b.disabled = true; b.textContent = "Aggiornamento…";
+  try { const r = await api("/api/update-ytdlp"); alert(r.message); }
+  catch (e) { alert("Aggiornamento non riuscito:\n" + e.message); }
+  finally { b.disabled = false; b.textContent = "Aggiorna"; }
+};
+$("#btn-restart").onclick = async () => {
+  if (!confirm("Riavviare il servizio? La pagina tornerà disponibile dopo qualche secondo.")) return;
+  try { await api("/api/restart"); toast("Riavvio in corso…"); } catch (e) { alert(e.message); }
+};
+</script>
+</body>
+</html>
