@@ -1,4 +1,4 @@
-# Costruisce la versione portable Linux (x86_64 e ARM64) e la pubblica nella Release.
+# Costruisce la versione portable Linux con finestra (x86_64 e ARM64) e la pubblica nella Release.
 # Parte quando si fa il push di un tag "v..." (es. git tag v1.0.0 && git push origin v1.0.0).
 name: Release
 
@@ -31,6 +31,7 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4   # per linux/RELEASE.md
       - uses: actions/download-artifact@v4
         with:
           path: dist
@@ -39,25 +40,4 @@ jobs:
         with:
           name: Gerard Podcast Sync ${{ github.ref_name }}
           files: dist/*.tar.gz
-          body: |
-            ## Linux portable (senza sudo)
-
-            Scarica il pacchetto adatto al tuo processore:
-            - `GerardPodcastSync-linux-x86_64.tar.gz` per PC e server Intel/AMD
-            - `GerardPodcastSync-linux-aarch64.tar.gz` per ARM 64 bit (Raspberry Pi 3/4/5 con sistema a 64 bit)
-
-            Poi sulla macchina Linux:
-
-            ```bash
-            tar -xzf GerardPodcastSync-linux-*.tar.gz
-            cd gerard-podsync
-            ./gerard-podsync start
-            ```
-
-            Dentro c'è già tutto (Python, yt-dlp, PyAV, deno): non serve installare niente.
-            Funziona su distribuzioni dal 2020 in poi (Debian 11+, Ubuntu 20.04+, Raspberry Pi OS Bullseye+).
-
-            Comandi: `start`, `stop`, `status`, `log`, `autostart on|off`, `password`, `list`, `add URL [NOME]`, `remove ID`.
-            Dettagli nel file LEGGIMI.md.
-
-            Per installarlo come servizio di sistema (con sudo): `sudo ./linux/install.sh` dal repository.
+          body_path: linux/RELEASE.md   # testo della Release (modificabile senza toccare il workflow)
