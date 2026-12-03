@@ -6,6 +6,11 @@
     python server.py add URL [NOME]     aggiunge un canale o una playlist
     python server.py remove ID          rimuove un feed
 
+Versione portable Linux (senza sudo), stessi comandi più:
+    gerard-podsync start                avvia in background (registro in data/registro.log)
+    gerard-podsync stop | status | log  ferma / stato / registro in tempo reale
+    gerard-podsync autostart on|off     avvio automatico all'accensione del computer
+
 Opzioni:  --data-dir CARTELLA  (oppure la variabile GPS_DATA_DIR)
 
 Se il servizio è già in esecuzione, i comandi gli parlano attraverso la sua API locale
@@ -13,6 +18,10 @@ Se il servizio è già in esecuzione, i comandi gli parlano attraverso la sua AP
 """
 import argparse
 import getpass
+import shlex
+import shutil
+import subprocess
+import time
 import json
 import os
 import signal
@@ -34,6 +43,12 @@ def main():
     a.add_argument("name", nargs="?", default="")
     r = sub.add_parser("remove", help="rimuove un feed")
     r.add_argument("id")
+    sub.add_parser("start", help="avvia in background")
+    sub.add_parser("stop", help="ferma il programma avviato con start")
+    sub.add_parser("status", help="dice se il programma è in esecuzione")
+    sub.add_parser("log", help="mostra il registro in tempo reale")
+    au = sub.add_parser("autostart", help="avvio automatico all'accensione (on/off)")
+    au.add_argument("mode", choices=["on", "off"])
     args = p.parse_args()
 
     if args.data_dir:
@@ -43,6 +58,8 @@ def main():
     cmd = args.cmd or "run"
     if cmd == "run":
         return run(podcore)
+    if cmd in ("start", "stop", "status", "log", "autostart"):
+        return background(podcore, cmd, getattr(args, "mode", None))
     cfg = podcore.load_config()
     base = f"http://127.0.0.1:{cfg['port']}"
     running = service_running(base)
@@ -104,6 +121,146 @@ def run(podcore):
         pass
     podcore._log("Arresto in corso…")
     eng.stop()
+
+
+# --- avvio in background senza systemd (versione portable Linux, nessun permesso di amministratore)
+def self_command(*extra):
+    """Comando per rilanciare questo programma (eseguibile portable oppure python server.py)."""
+    if getattr(sys, "frozen", False):
+        base = [sys.executable]
+    else:
+        base = [sys.executable, os.path.abspath(__file__)]
+    data = os.environ.get("GPS_DATA_DIR")
+    return base + (["--data-dir", data] if data else []) + list(extra)
+
+
+def pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    try:  # dopo un riavvio del computer lo stesso numero può appartenere a un altro processo
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            cmdline = f.read()
+        return b"gerard-podsync" in cmdline or b"server.py" in cmdline
+    except OSError:
+        return True  # /proc non disponibile: ci si fida del numero
+
+
+def background(podcore, cmd, mode=None):
+    pidfile = os.path.join(podcore.DATA, "server.pid")
+    logfile = os.path.join(podcore.DATA, "registro.log")
+    try:
+        with open(pidfile) as f:
+            pid = int(f.read().strip())
+    except (OSError, ValueError):
+        pid = None
+    if pid and not pid_alive(pid):
+        pid = None
+    cfg = podcore.load_config()
+    base = f"http://127.0.0.1:{cfg['port']}"
+
+    if cmd == "start":
+        if pid:
+            print(f"È già in esecuzione (PID {pid}).")
+            return
+        if service_running(base):
+            sys.exit(f"La porta {cfg['port']} risponde già: il programma è già avviato in un altro modo (servizio?).")
+        os.makedirs(podcore.DATA, exist_ok=True)
+        if os.path.exists(logfile) and os.path.getsize(logfile) > 5 * 1024 * 1024:
+            os.replace(logfile, logfile + ".1")  # il registro non cresce all'infinito
+        env = dict(os.environ, GPS_BACKGROUND="1", PYTHONUNBUFFERED="1")
+        with open(logfile, "ab") as out, open(os.devnull, "rb") as nul:
+            p = subprocess.Popen(self_command("run"), stdin=nul, stdout=out, stderr=subprocess.STDOUT,
+                                 env=env, start_new_session=True, cwd=podcore.DATA)
+        with open(pidfile, "w") as f:
+            f.write(str(p.pid))
+        for _ in range(60):
+            if service_running(base):
+                break
+            if p.poll() is not None:
+                sys.exit("Non sono riuscito ad avviarlo. Ultime righe del registro:\n" + tail(logfile, 10))
+            time.sleep(0.5)
+        print(f"Avviato (PID {p.pid}). Pagina di gestione: http://{podcore.local_ip(cfg)}:{cfg['port']}/admin")
+        print(f"Registro: {logfile}")
+    elif cmd == "stop":
+        if not pid:
+            print("Non è in esecuzione.")
+            return
+        os.kill(pid, signal.SIGTERM)
+        for _ in range(40):
+            if not pid_alive(pid):
+                break
+            time.sleep(0.25)
+        else:
+            os.kill(pid, signal.SIGKILL)
+        try:
+            os.remove(pidfile)
+        except OSError:
+            pass
+        print("Fermato.")
+    elif cmd == "status":
+        if pid and service_running(base):
+            st = get_state(base)
+            print(f"In esecuzione (PID {pid}) sulla porta {cfg['port']}. {st['status']}")
+            for f in st["feeds"]:
+                print(f"  {f['name']}: {f['episodes']} puntate - {f['status']['text'].replace(chr(10), ', ')}")
+        elif pid:
+            print(f"Il processo c'è (PID {pid}) ma non risponde sulla porta {cfg['port']}.")
+        else:
+            print("Non è in esecuzione." + (" Sulla porta però risponde qualcosa: forse è avviato come servizio."
+                                            if service_running(base) else ""))
+        print("Avvio automatico: " + ("attivo" if autostart_line() in crontab_read() else "non attivo"))
+    elif cmd == "log":
+        if not os.path.exists(logfile):
+            sys.exit("Nessun registro: avvia prima il programma con «start».")
+        print(tail(logfile, 50), end="")
+        try:
+            with open(logfile, encoding="utf-8", errors="replace") as f:
+                f.seek(0, 2)
+                while True:
+                    line = f.readline()
+                    if line:
+                        print(line, end="", flush=True)
+                    else:
+                        time.sleep(0.5)
+        except KeyboardInterrupt:
+            pass
+    elif cmd == "autostart":
+        autostart(mode == "on")
+
+
+def tail(path, n):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return "".join(f.readlines()[-n:])
+    except OSError:
+        return ""
+
+
+def autostart_line():
+    return "@reboot " + " ".join(shlex.quote(a) for a in self_command("start")) + "  # gerard-podsync"
+
+
+def crontab_read():
+    if not shutil.which("crontab"):
+        return ""
+    r = subprocess.run(["crontab", "-l"], capture_output=True, text=True)
+    return r.stdout if r.returncode == 0 else ""
+
+
+def autostart(on):
+    """Avvio all'accensione con cron (@reboot): non servono permessi di amministratore."""
+    if not shutil.which("crontab"):
+        sys.exit("Su questo sistema manca il comando «crontab», quindi l'avvio automatico non si può attivare da qui.\n"
+                 "In alternativa: installazione come servizio con  sudo ./linux/install.sh")
+    lines = [ln for ln in crontab_read().splitlines() if not ln.rstrip().endswith("# gerard-podsync")]
+    if on:
+        lines.append(autostart_line())
+    r = subprocess.run(["crontab", "-"], input="\n".join(lines) + "\n", text=True, capture_output=True)
+    if r.returncode != 0:
+        sys.exit("crontab non ha accettato la modifica: " + r.stderr.strip())
+    print("Avvio automatico attivato: partirà da solo a ogni accensione." if on else "Avvio automatico disattivato.")
 
 
 # --- dialogo con il servizio in esecuzione

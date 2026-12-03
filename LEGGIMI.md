@@ -3,9 +3,12 @@
 Trasforma canali e playlist YouTube in feed podcast solo audio (m4a) per qualunque app di podcast.
 Il computer fa solo da "ponte": le puntate si scaricano sul telefono, non restano sul computer.
 
-Funziona in due modi:
+Funziona in tre modi:
 - **Windows**: programma con finestra (versione portable, nessuna installazione);
-- **Linux**: servizio sempre acceso, gestito da una **pagina web** apribile anche dal telefono.
+- **Linux portable**: un archivio da estrarre e avviare come utente normale, **senza sudo**;
+- **Linux servizio**: installato con sudo come servizio di sistema sempre acceso.
+
+Su Linux si gestisce dalla **pagina web**, apribile anche dal telefono.
 
 La pagina web c'è anche nella versione Windows (pulsante "Apri pagina web").
 
@@ -21,7 +24,33 @@ Da PowerShell **come amministratore**:
 
     New-NetFirewallRule -DisplayName "Gerard Podcast Sync" -Direction Inbound -Protocol TCP -LocalPort 8765 -RemoteAddress LocalSubnet -Action Allow -Profile Domain,Private
 
-## Linux
+## Linux portable (senza sudo)
+
+Copia `GerardPodcastSync-linux-x86_64.tar.gz` sulla macchina Linux, poi:
+
+    tar -xzf GerardPodcastSync-linux-x86_64.tar.gz
+    cd gerard-podsync
+    ./gerard-podsync start
+
+Dentro c'è già tutto (Python, yt-dlp, PyAV, deno): non serve installare niente. Funziona su processori x86_64
+con distribuzioni del 2020 o più recenti (Debian 11+, Ubuntu 20.04+, Fedora, ecc.).
+I dati restano nella cartella `data` accanto al programma.
+
+| Comando | Cosa fa |
+|---|---|
+| `./gerard-podsync start` | avvia in background e stampa l'indirizzo della pagina |
+| `./gerard-podsync stop` | ferma |
+| `./gerard-podsync status` | dice se è avviato e lo stato dei feed |
+| `./gerard-podsync log` | registro in tempo reale (Ctrl+C per uscire) |
+| `./gerard-podsync autostart on` | avvio automatico a ogni accensione (`off` per toglierlo) |
+| `./gerard-podsync password` | imposta la password della pagina, per aprirla dal telefono |
+| `./gerard-podsync list` / `add URL [NOME]` / `remove ID` | gestione dei feed da terminale |
+| `./gerard-podsync run` | avvia in primo piano (si ferma con Ctrl+C) |
+
+L'avvio automatico usa `cron` (`@reboot`), quindi non servono permessi di amministratore. Se il computer ha un
+firewall attivo, la porta (8765) va aperta da chi lo amministra.
+
+## Linux servizio (con sudo)
 
 Serve una distribuzione con **systemd** e **Python 3.11 o più recente** (Debian 12, Ubuntu 24.04,
 Raspberry Pi OS Bookworm e successive vanno bene). Su Ubuntu 22.04, che ha Python 3.10, lo script propone di
@@ -92,6 +121,7 @@ firewall, Wi-Fi che isola i dispositivi, oppure (iPhone) Impostazioni > app di p
 ## Per chi sviluppa
 - `podcore.py` motore e server web, `web/admin.html` pagina di gestione, `app.pyw` finestra Windows,
   `server.py` avvio senza finestra e comandi da terminale, `linux/install.sh` installazione come servizio.
-- `build.py` crea la versione portable Windows in `dist\`.
+- `build.py` crea la versione portable Windows in `dist\`; `build_linux.py` (serve Docker) crea quella Linux,
+  `dist/GerardPodcastSync-linux-x86_64.tar.gz`, usando `linux/build-portable.sh`.
 - Senza exe su Windows: `Avvia Gerard Podcast Sync.vbs` (usa il Python in `.venv\`).
 - Prova del servizio senza installarlo: `python server.py --data-dir ./prova`.

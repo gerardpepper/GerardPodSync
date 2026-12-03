@@ -70,9 +70,10 @@ def _log(msg):
 
 def find_js_runtime():
     """Motore JavaScript per yt-dlp (serve a superare le protezioni di YouTube): (nome, percorso)."""
-    local = os.path.join(BIN, "node.exe")                     # versione portable Windows
-    if os.path.exists(local):
-        return "node", local
+    for name, exe in (("node", "node.exe"), ("deno", "deno")):  # versioni portable Windows / Linux
+        local = os.path.join(BIN, exe)
+        if os.path.isfile(local):
+            return name, local
     pydir = os.path.dirname(sys.executable)                   # deno installato con pip nello stesso venv
     for name in ("deno", "deno.exe"):
         if os.path.exists(os.path.join(pydir, name)):
@@ -504,8 +505,18 @@ class Engine:
 
     @property
     def supervised(self):
-        """Vero se gira come servizio systemd: in quel caso «riavvia» = uscire e lasciar ripartire systemd."""
-        return bool(os.environ.get("INVOCATION_ID"))
+        """Vero se il riavvio dalla pagina è possibile: servizio systemd (basta uscire, systemd lo fa ripartire)
+        oppure versione portable Linux avviata con «gerard-podsync start» (il programma si rilancia da solo)."""
+        return bool(os.environ.get("INVOCATION_ID") or os.environ.get("GPS_BACKGROUND"))
+
+    def _restart_process(self):
+        if os.environ.get("INVOCATION_ID"):
+            os._exit(0)  # systemd lo fa ripartire
+        # versione avviata con «start»: si rilancia al posto di sé stessa (stesso PID, stesso registro)
+        self._stop_server()
+        sys.stdout.flush()
+        argv = sys.argv if FROZEN else [sys.executable] + sys.argv  # exe portable / python server.py
+        os.execv(sys.executable, argv)
 
     def api_state(self, host):
         """Tutto quello che serve alla pagina di gestione, in un colpo solo."""
@@ -600,7 +611,7 @@ class Engine:
             if not self.supervised:
                 raise ValueError("Il riavvio da qui funziona solo quando il programma gira come servizio.")
             _log("Riavvio del servizio…")
-            threading.Timer(0.5, lambda: os._exit(0)).start()  # systemd lo fa ripartire
+            threading.Timer(0.5, self._restart_process).start()
             return {"ok": True}
         raise ValueError("Azione sconosciuta.")
 

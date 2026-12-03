@@ -9,3 +9,6 @@ dist/
 
 # dati locali: configurazione, elenco puntate, file audio temporanei
 data/
+
+# registri delle build
+*.log
