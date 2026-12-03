@@ -41,12 +41,15 @@ import av  # noqa: E402
 import yt_dlp  # noqa: E402
 
 DATA = os.environ.get("GPS_DATA_DIR") or os.path.join(BASE, "data")
-AUDIO = os.path.join(DATA, "audio")
+DEFAULT_AUDIO = os.path.join(DATA, "puntate")  # cartella predefinita delle puntate scaricate
+AUDIO = DEFAULT_AUDIO                           # quella in uso (si può cambiare dalla finestra)
+OLD_CACHE = os.path.join(DATA, "audio")         # cache temporanea delle versioni precedenti
 META = os.path.join(DATA, "feeds")
 CONFIG = os.path.join(DATA, "config.json")
 
 DEFAULT_CONFIG = {"port": 8765, "refresh_minutes": 60, "feeds": []}
-CACHE_SECONDS = 2 * 3600  # un file audio viene cancellato 2 ore dopo l'ultima richiesta
+MIN_FREE_BYTES = 2 * 1024 ** 3   # sotto i 2 GB liberi il download in anticipo si ferma
+RETRY_FAILED = 6 * 3600          # una puntata che non si scarica viene riprovata dopo 6 ore
 SKIP_AVAILABILITY = {"subscriber_only", "premium_only", "needs_auth"}
 
 
@@ -389,6 +392,17 @@ class Engine:
         self.transfers = Transfers()
         self.feed_state = {}     # fid -> {"state": idle|queued|checking|error, "text", "error"}
         self.next_check = None   # quando partirà il prossimo controllo automatico
+        # download in anticipo delle puntate
+        self.prefetch = None     # {"fid", "vid", "title", "pos", "total"} mentre scarica
+        self.prefetch_note = ""  # motivo per cui è in pausa (es. disco pieno)
+        self.moving = ""         # testo mostrato mentre sposta le puntate in un'altra cartella
+        self._pf_wake = threading.Event()
+        self._pf_failed = {}     # (fid, vid) -> quando è fallito l'ultimo tentativo
+        self._dir_cond = threading.Condition()  # niente download mentre si cambia cartella
+        self._active_dl = 0
+        self._moving_files = False
+        global AUDIO
+        AUDIO = self.cfg.get("episodes_dir") or DEFAULT_AUDIO
 
     # --- feed management
     def store(self, fid):
@@ -426,7 +440,8 @@ class Engine:
         with _cfg_lock:
             if any(f["id"] == prepared["id"] for f in self.cfg["feeds"]):
                 raise ValueError("Indirizzo del feed già usato.")
-            self.cfg["feeds"].append({"id": prepared["id"], "url": prepared["url"], "name": prepared["name"]})
+            self.cfg["feeds"].append({"id": prepared["id"], "url": prepared["url"], "name": prepared["name"],
+                                      "keep_from": 0})  # 0 = scarica in anticipo tutte le puntate
             save_config(self.cfg)
         self.refresh_now()
         return prepared["id"]
@@ -570,8 +585,22 @@ class Engine:
             return "error", "Errore nel controllo\n(dettagli: passa qui sopra)", f"{fs['error'][:300]}\n\n{info}"
         if not st.data["episodes"] and not last:
             return "busy", "In attesa del primo controllo", info
-        nxt = f"\nprossimo controllo {when(self.next_check)}" if self.next_check else ""
-        return "idle", f"In ascolto{nxt}", info
+        ready, size = self.downloaded_stats(fid)
+        info += f"\nPuntate pronte su questo computer: {ready} ({size / 1024 ** 3:.1f} GB)\nCartella: {AUDIO}"
+        if self.moving:
+            return "busy", self.moving, info
+        pf = self.prefetch
+        if pf and pf["fid"] == fid:
+            yt = self.transfers.yt.get((fid, pf["vid"]), {})
+            pct = f" · {yt['done'] / yt['total']:.0%}" if yt.get("total") else ""
+            return "busy", f"Scarico le puntate ({pf['pos']} di {pf['total']}){pct}", f"In corso: {pf['title']}\n\n{info}"
+        todo = len(self.prefetch_todo(fid))
+        if todo and self.prefetch_note:
+            return "error", self.prefetch_note, info
+        if todo:
+            return "busy", f"In coda: {todo} puntate da scaricare", info
+        nxt = f", prossimo controllo {when(self.next_check)}" if self.next_check else ""
+        return "idle", f"In ascolto\n{ready} pronte{nxt}", info
 
     def refresh_feed(self, f):
         st = self.store(f["id"])
@@ -623,6 +652,7 @@ class Engine:
         st.data["last_refresh"] = time.time()
         st.save()
         self.on_change()
+        self._pf_wake.set()
 
     def _read_episode(self, st, vid):
         try:
@@ -659,6 +689,19 @@ class Engine:
 
     # --- download
     def download(self, st, vid):
+        # più download possono andare insieme; solo lo spostamento della cartella li fa aspettare
+        with self._dir_cond:
+            while self._moving_files:
+                self._dir_cond.wait()
+            self._active_dl += 1
+        try:
+            return self._download(st, vid)
+        finally:
+            with self._dir_cond:
+                self._active_dl -= 1
+                self._dir_cond.notify_all()
+
+    def _download(self, st, vid):
         with self._dl_guard:
             lock = self._dl_locks.setdefault((st.fid, vid), threading.Lock())
         tr = self.transfers
@@ -709,21 +752,170 @@ class Engine:
             self.on_change()
             return final
 
-    # --- cache temporanea: i file servono solo durante il download dal telefono
-    def clean_cache(self, max_age=CACHE_SECONDS):
-        now = time.time()
-        for root, _dirs, files in os.walk(AUDIO):
-            for name in files:
-                fp = os.path.join(root, name)
-                try:
-                    if now - os.path.getmtime(fp) > max_age:
-                        os.remove(fp)
-                except OSError:
-                    pass  # in uso: riprova al giro dopo
+    # --- puntate scaricate su questo computer
+    def clean_partials(self):
+        """All'avvio: via i download rimasti a metà e la cache delle versioni precedenti."""
+        shutil.rmtree(OLD_CACHE, ignore_errors=True)
+        if os.path.isdir(AUDIO):
+            for fid in os.listdir(AUDIO):
+                shutil.rmtree(os.path.join(AUDIO, fid, ".tmp"), ignore_errors=True)
 
-    def _cleaner(self):
-        while not self._stop.wait(600):
-            self.clean_cache()
+    def downloaded_stats(self, fid=None):
+        """(numero di puntate pronte, byte occupati) per un feed, o per tutti se fid è None."""
+        count = size = 0
+        for f in ([fid] if fid else [f["id"] for f in self.feeds()]):
+            folder = os.path.join(AUDIO, f)
+            try:
+                names = os.listdir(folder)
+            except OSError:
+                continue
+            for n in names:
+                if n.endswith(".m4a"):
+                    try:
+                        size += os.path.getsize(os.path.join(folder, n))
+                        count += 1
+                    except OSError:
+                        pass
+        return count, size
+
+    def disk_info(self):
+        """(byte occupati dalle puntate, byte liberi sul disco della cartella)."""
+        os.makedirs(AUDIO, exist_ok=True)
+        return self.downloaded_stats()[1], shutil.disk_usage(AUDIO).free
+
+    def prefetch_todo(self, fid):
+        """Puntate da scaricare in anticipo per un feed, dalla più recente."""
+        f = self.feed(fid)
+        if not f:
+            return []
+        keep_from = f.get("keep_from", 0)
+        now = time.time()
+        st = self.store(fid)
+        return [ep for ep in st.sorted_episodes()
+                if (ep.get("timestamp") or 0) > keep_from and not st.has_audio(ep["id"])
+                and now - self._pf_failed.get((fid, ep["id"]), 0) > RETRY_FAILED]
+
+    def _prefetcher(self):
+        """Scarica in anticipo le puntate, una alla volta, così sono pronte quando il telefono le chiede."""
+        while not self._stop.is_set():
+            self._pf_wake.wait(timeout=300)
+            self._pf_wake.clear()
+            while not self._stop.is_set():
+                if self._busy.locked() or self.moving:  # prima finisce il controllo / lo spostamento
+                    self._stop.wait(5)
+                    continue
+                job = next(((f, todo) for f in self.feeds() for todo in [self.prefetch_todo(f["id"])] if todo), None)
+                if not job:
+                    break
+                f, todo = job
+                try:
+                    free = shutil.disk_usage(os.path.dirname(AUDIO) if not os.path.isdir(AUDIO) else AUDIO).free
+                except OSError:
+                    free = MIN_FREE_BYTES + 1
+                if free < MIN_FREE_BYTES:
+                    if not self.prefetch_note:
+                        self.prefetch_note = "Disco quasi pieno:\ndownload in pausa"
+                        _log(f"Spazio libero sotto i {MIN_FREE_BYTES // 1024 ** 3} GB: il download in anticipo è in pausa. "
+                             "Libera spazio (icona «cancella puntate scaricate») o cambia cartella.")
+                        self.on_change()
+                    self._pf_wake.wait(timeout=600)
+                    self._pf_wake.clear()
+                    continue
+                self.prefetch_note = ""
+                st = self.store(f["id"])
+                ep = todo[0]
+                eligible = [e for e in st.sorted_episodes() if (e.get("timestamp") or 0) > f.get("keep_from", 0)]
+                self.prefetch = {"fid": f["id"], "vid": ep["id"], "title": ep["title"],
+                                 "pos": len(eligible) - len(todo) + 1, "total": len(eligible)}
+                self.on_change()
+                try:
+                    self.download(st, ep["id"])
+                except Exception as ex:  # noqa: BLE001
+                    self._pf_failed[(f["id"], ep["id"])] = time.time()
+                    _log(f"Non riesco a scaricare «{ep['title']}»: {str(ex).replace('ERROR: ', '')[:150]}")
+                finally:
+                    self.prefetch = None
+                # se nel frattempo l'utente ha cancellato le puntate scaricate, questa non va tenuta
+                ff = self.feed(f["id"])
+                if ff is None or (ep.get("timestamp") or 0) <= ff.get("keep_from", 0):
+                    try:
+                        os.remove(st.audio_path(ep["id"]))
+                    except OSError:
+                        pass
+                self.on_change()
+
+    def delete_downloads(self, fid):
+        """Cancella le puntate scaricate di un feed. Restano nel feed; da ora si scaricano in anticipo
+        solo le puntate nuove (le altre, se il telefono le chiede, si scaricano al momento)."""
+        st = self.store(fid)
+        newest = max((ep.get("timestamp") or 0 for ep in st.data["episodes"].values()), default=0)
+        with _cfg_lock:
+            for f in self.cfg["feeds"]:
+                if f["id"] == fid:
+                    f["keep_from"] = max(newest, f.get("keep_from", 0))
+            save_config(self.cfg)
+        count, size = self.downloaded_stats(fid)
+        folder = os.path.join(AUDIO, fid)
+        for n in os.listdir(folder) if os.path.isdir(folder) else []:
+            if n.endswith(".m4a"):
+                try:
+                    os.remove(os.path.join(folder, n))
+                except OSError:
+                    pass  # in uso (il telefono la sta scaricando): resta
+        self.on_change()
+        return count, size
+
+    def set_audio_dir(self, new_dir):
+        """Sposta le puntate in un'altra cartella (in background). ValueError se la cartella non va bene."""
+        new_dir = os.path.abspath(new_dir)
+        old = AUDIO
+        if os.path.normcase(new_dir) == os.path.normcase(old):
+            return
+        if os.path.normcase(new_dir).startswith(os.path.normcase(old) + os.sep):
+            raise ValueError("La nuova cartella non può stare dentro quella attuale.")
+        try:
+            os.makedirs(new_dir, exist_ok=True)
+            probe = os.path.join(new_dir, ".prova-scrittura")
+            with open(probe, "w") as fh:
+                fh.write("ok")
+            os.remove(probe)
+        except OSError as ex:
+            raise ValueError(f"Non posso scrivere in questa cartella:\n{ex}") from ex
+
+        def move():
+            global AUDIO
+            self.moving = "Sposto le puntate nella nuova cartella…"
+            self.on_change()
+            with self._dir_cond:  # blocca i nuovi download e aspetta che finiscano quelli in corso
+                self._moving_files = True
+                while self._active_dl:
+                    self._dir_cond.wait()
+            moved = 0
+            try:
+                for fid in os.listdir(old) if os.path.isdir(old) else []:
+                    src = os.path.join(old, fid)
+                    if not os.path.isdir(src):
+                        continue
+                    dst = os.path.join(new_dir, fid)
+                    os.makedirs(dst, exist_ok=True)
+                    for n in os.listdir(src):
+                        if n.endswith(".m4a"):
+                            shutil.move(os.path.join(src, n), os.path.join(dst, n))
+                            moved += 1
+                    shutil.rmtree(src, ignore_errors=True)
+                AUDIO = new_dir
+                self.set_option("episodes_dir", None if new_dir == DEFAULT_AUDIO else new_dir)
+                _log(f"Puntate spostate in {new_dir} ({moved} file)")
+            except OSError as ex:
+                _log(f"Spostamento non riuscito: {ex}. Le puntate già spostate sono in {new_dir}, le altre in {old}.")
+            finally:
+                with self._dir_cond:
+                    self._moving_files = False
+                    self._dir_cond.notify_all()
+                self.moving = ""
+                self.on_change()
+                self._pf_wake.set()
+        threading.Thread(target=move, daemon=True).start()
 
     # --- RSS
     def build_rss(self, fid, host):
@@ -875,9 +1067,10 @@ class Engine:
 
         self._handler = Handler
         self._start_server(int(self.cfg["port"]))
-        self.clean_cache(0)  # all'avvio la cache temporanea riparte vuota
+        self.clean_partials()
         threading.Thread(target=self._scheduler, daemon=True).start()
-        threading.Thread(target=self._cleaner, daemon=True).start()
+        threading.Thread(target=self._prefetcher, daemon=True).start()
+        self._pf_wake.set()
         where = "cartella lib" if os.path.abspath(yt_dlp.__file__).startswith(LIB) else "interno"
         _log(f"yt-dlp {yt_dlp.version.__version__} ({where})")
         _log(f"Server attivo su http://{local_ip(self.cfg)}:{self.cfg['port']}/ - ogni richiesta dal telefono comparirà qui")

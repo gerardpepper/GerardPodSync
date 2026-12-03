@@ -7,7 +7,7 @@ import threading
 import time
 import tkinter as tk
 from tkinter import font as tkfont
-from tkinter import messagebox, simpledialog, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 
 import podcore
 
@@ -117,7 +117,7 @@ class FeedList(tk.Frame):
               "error": ("#c62828", "#c62828"), "off": ("#999", "#777")}
     BG, ALT, SEL = "#ffffff", "#f7f7f9", "#dbe9fb"
 
-    def __init__(self, parent, on_refresh, on_edit, on_copy, on_remove):
+    def __init__(self, parent, on_refresh, on_edit, on_copy, on_clean, on_remove):
         super().__init__(parent, bg="#d0d0d0", bd=0)
         self.ifont = icon_font()
         #           chiave     icona     riserva  suggerimento                                   azione      colore     sfondo hover
@@ -125,7 +125,10 @@ class FeedList(tk.Frame):
             ("refresh", "", "⟳", "Cerca subito nuove puntate di questo feed", on_refresh, "#1a4f8b", "#cfe0f7"),
             ("edit", "", "✎", "Modifica il nome del feed (l'indirizzo non cambia)", on_edit, "#1a4f8b", "#cfe0f7"),
             ("copy", ICON_COPY, "❐", "Copia l'indirizzo del feed negli appunti", self._copy, "#1a4f8b", "#cfe0f7"),
-            ("remove", "", "✕", "Rimuovi questo feed", on_remove, "#b42318", "#fbdada"),
+            ("clean", "\uEA99", "⌫", "Cancella le puntate scaricate su questo computer per liberare spazio.\n"
+             "Restano nel feed; da ora vengono scaricate in anticipo solo le puntate nuove.",
+             on_clean, "#8a5a00", "#fbecc8"),
+            ("remove", "", "✕", "Rimuovi questo feed (e le sue puntate scaricate)", on_remove, "#b42318", "#fbdada"),
         ]
         self.on_copy, self.on_edit = on_copy, on_edit
         self.selection = None
@@ -247,6 +250,10 @@ class FeedList(tk.Frame):
 
 def mb(n):
     return f"{n / 1048576:.1f} MB"
+
+
+def gb(n):
+    return f"{n / 1024 ** 3:.1f} GB" if n >= 1024 ** 3 else f"{n / 1048576:.0f} MB"
 
 
 class Bar(tk.Canvas):
@@ -463,7 +470,7 @@ class App:
         ttk.Button(top, text="Applica", command=self.apply_port).pack(side="left")
 
         self.list = FeedList(root, on_refresh=self.refresh_one, on_edit=self.edit, on_copy=self.copy,
-                             on_remove=self.remove)
+                             on_clean=self.clean, on_remove=self.remove)
         self.list.pack(fill="both", expand=True, padx=10)
 
         bar = ttk.Frame(root, padding=(10, 6))
@@ -488,6 +495,19 @@ class App:
         b.pack(side="right")
         Tooltip(b, "Scarica l'ultima versione di yt-dlp, il componente che legge i video da YouTube.\n"
                    "YouTube cambia spesso: se le puntate smettono di scaricarsi, premi qui e riavvia il programma.")
+
+        folder = ttk.Frame(root, padding=(10, 6, 10, 0))
+        folder.pack(fill="x")
+        ttk.Label(folder, text="Cartella delle puntate:").pack(side="left")
+        self.folder_lbl = ttk.Label(folder, foreground="#1a4f8b")
+        self.folder_lbl.pack(side="left", padx=6)
+        b = ttk.Button(folder, text="Cambia…", command=self.change_folder)
+        b.pack(side="left")
+        Tooltip(b, "Scegli un'altra cartella (anche su un altro disco): le puntate già scaricate vengono spostate lì")
+        ttk.Button(folder, text="Apri", command=self.open_folder).pack(side="left", padx=6)
+        self.space_lbl = ttk.Label(folder, foreground="#444")
+        self.space_lbl.pack(side="right")
+        self._space_at = 0
 
         self.transfers = TransferPanel(root, engine)
         self.transfers.pack(fill="x", padx=10, pady=(12, 0))
@@ -536,6 +556,15 @@ class App:
                          len(st.data["episodes"]), self.eng.feed_status(f["id"]), self.eng.feed_url(f["id"])))
         self.list.set_rows(rows)
         self.status.configure(text=self.eng.status)
+        if time.time() - self._space_at > 2:  # spazio su disco: ogni 2 secondi basta
+            self._space_at = time.time()
+            self.folder_lbl.configure(text=podcore.AUDIO)
+            try:
+                used, free = self.eng.disk_info()
+                n = self.eng.downloaded_stats()[0]
+                self.space_lbl.configure(text=f"{n} puntate pronte · {gb(used)} usati · {gb(free)} liberi su questo disco")
+            except OSError:
+                self.space_lbl.configure(text="")
 
     # --- actions
     def add(self):
@@ -613,9 +642,49 @@ class App:
         self._log("Cerco nuove puntate in tutti i feed…")
         self.eng.refresh_now()
 
+    def clean(self, fid):
+        name = self.eng.feed(fid).get("name") or fid
+        n, size = self.eng.downloaded_stats(fid)
+        if not n:
+            messagebox.showinfo(APP_NAME, f"Per «{name}» non ci sono puntate scaricate su questo computer.")
+            return
+        if not messagebox.askyesno(APP_NAME, f"Cancellare le {n} puntate scaricate di «{name}» ({gb(size)})?\n\n"
+                                              "Restano nel feed: se il telefono ne chiede una, viene scaricata al momento.\n"
+                                              "Da ora vengono scaricate in anticipo solo le puntate nuove."):
+            return
+        n, size = self.eng.delete_downloads(fid)
+        self._log(f"[{name}] cancellate {n} puntate scaricate ({gb(size)} liberati)")
+        self._space_at = 0
+        self.refresh_view()
+
+    def change_folder(self):
+        new = filedialog.askdirectory(title="Cartella delle puntate", initialdir=podcore.AUDIO, mustexist=False)
+        if not new:
+            return
+        try:
+            self.eng.set_audio_dir(new)
+        except ValueError as e:
+            messagebox.showwarning(APP_NAME, str(e))
+            return
+        self._space_at = 0
+
+    def open_folder(self):
+        os.makedirs(podcore.AUDIO, exist_ok=True)
+        if WINDOWS:
+            os.startfile(podcore.AUDIO)  # noqa: S606
+        else:
+            env = dict(os.environ)
+            if "LD_LIBRARY_PATH_ORIG" in env:  # versione portable: senza le sue librerie interne
+                env["LD_LIBRARY_PATH"] = env.pop("LD_LIBRARY_PATH_ORIG")
+            elif podcore.FROZEN:
+                env.pop("LD_LIBRARY_PATH", None)
+            subprocess.Popen(["xdg-open", podcore.AUDIO], env=env, start_new_session=True,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
     def remove(self, fid):
         name = self.eng.feed(fid).get("name") or fid
-        if not messagebox.askyesno(APP_NAME, f"Rimuovere «{name}»?\nSe lo avevi aggiunto alla tua app di podcast, smetterà di aggiornarsi."):
+        if not messagebox.askyesno(APP_NAME, f"Rimuovere «{name}»?\nVengono cancellate anche le sue puntate scaricate.\n"
+                                              "Se lo avevi aggiunto alla tua app di podcast, smetterà di aggiornarsi."):
             return
         self.eng.remove_feed(fid, delete_files=True)
         self.refresh_view()

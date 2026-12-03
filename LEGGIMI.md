@@ -1,7 +1,8 @@
 # Gerard Podcast Sync
 
 Trasforma canali e playlist YouTube in feed podcast solo audio (m4a) per qualunque app di podcast.
-Il computer fa solo da "ponte": le puntate si scaricano sul telefono, non restano sul computer.
+Quando aggiungi un podcast il computer scarica le puntate in anticipo, così sono già pronte quando il telefono
+le chiede (ad esempio appena arrivi a casa).
 
 Si usa da una finestra, uguale su **Windows** e su **Linux**: lista dei feed con stato e azioni, trasferimenti in
 corso con le barre (blu = da YouTube, verde = al dispositivo) e registro. Entrambe le versioni sono portable:
@@ -50,9 +51,16 @@ firewall, Wi-Fi che isola i dispositivi, oppure (iPhone) Impostazioni > app di p
 ## Come funziona
 - Ogni N minuti il programma controlla le nuove puntate (video riservati agli abbonati e live programmate sono esclusi).
 - Il feed contiene **tutte** le puntate del canale/playlist.
-- Quando l'app scarica una puntata, il computer prende l'audio da YouTube (circa 10-30 secondi) e lo passa al telefono.
-  Il file temporaneo viene cancellato da solo 2 ore dopo, e comunque a ogni riavvio del programma.
-- Restano salvati solo la configurazione e l'elenco delle puntate: chiudendo e riaprendo il feed riparte com'era.
+- **Download in anticipo**: appena aggiungi un podcast, il programma scarica le puntate una alla volta, dalla più
+  recente (nella colonna Stato: "Scarico le puntate (12 di 85)"); a ogni controllo scarica anche quelle nuove.
+  Quando il telefono chiede una puntata già pronta, la riceve subito.
+- **Cartella delle puntate**: di base `data\puntate` accanto al programma. Con **Cambia…** puoi sceglierne un'altra
+  (anche su un altro disco): le puntate già scaricate vengono spostate lì. Accanto vedi spazio usato e libero.
+  Se sul disco restano meno di 2 GB liberi, il download in anticipo si mette in pausa.
+- **Cancella puntate scaricate** (icona con la scopa sulla riga): libera lo spazio di quel podcast. Le puntate
+  restano nel feed: se il telefono ne chiede una, viene scaricata al momento (10-30 secondi). Da lì in poi vengono
+  scaricate in anticipo solo le puntate nuove.
+- Una puntata dell'ordine di un'ora occupa 40-130 MB.
 - **Indirizzo e porta** si possono cambiare in alto nella finestra. Se li cambi, i feed nell'app di podcast vanno reinseriti.
 - **Nomi doppi**: l'indirizzo del feed nasce dal nome (es. `doppiopasso-podcast`). Se aggiungi un feed con un nome
   già usato, il programma lo segnala e aggiunge una parte casuale (es. `doppiopasso-podcast-6622`).
