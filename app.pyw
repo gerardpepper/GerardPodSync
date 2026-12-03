@@ -1,4 +1,4 @@
-"""Gerard Podcast Sync - finestra di gestione."""
+"""Gerard Podcast Sync - finestra di gestione (Windows e Linux)."""
 import os
 import queue
 import subprocess
@@ -6,15 +6,51 @@ import sys
 import threading
 import time
 import tkinter as tk
-import webbrowser
 from tkinter import font as tkfont
 from tkinter import messagebox, simpledialog, ttk
 
 import podcore
 
 APP_NAME = "Gerard Podcast Sync"
-STARTUP_FILE = os.path.join(os.environ.get("APPDATA", ""), r"Microsoft\Windows\Start Menu\Programs\Startup",
-                            "GerardPodcastSync.vbs")
+WINDOWS = sys.platform == "win32"
+UI = "Segoe UI" if WINDOWS else "DejaVu Sans"            # carattere dell'interfaccia
+MONO = "Consolas" if WINDOWS else "DejaVu Sans Mono"     # carattere del registro
+ASSETS = os.path.join(getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__))), "assets")
+if WINDOWS:
+    STARTUP_FILE = os.path.join(os.environ.get("APPDATA", ""), r"Microsoft\Windows\Start Menu\Programs\Startup",
+                                "GerardPodcastSync.vbs")
+else:  # Linux: avvio automatico all'accesso (standard dei desktop: Cinnamon, GNOME, KDE, XFCE...)
+    _XDG_CONFIG = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    _XDG_DATA = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
+    STARTUP_FILE = os.path.join(_XDG_CONFIG, "autostart", "gerard-podsync.desktop")
+    MENU_FILE = os.path.join(_XDG_DATA, "applications", "gerard-podsync.desktop")
+
+
+def launch_command(minimized=False):
+    """Comando che avvia questo programma (exe portable oppure python app.pyw)."""
+    if podcore.FROZEN:
+        cmd = [sys.executable]
+    elif WINDOWS:
+        cmd = [os.path.join(os.path.dirname(sys.executable), "pythonw.exe"), os.path.abspath(__file__)]
+    else:
+        cmd = [sys.executable, os.path.abspath(__file__)]
+    return cmd + (["--minimized"] if minimized else [])
+
+
+def desktop_entry(minimized=False):
+    """Voce per il menu e per l'avvio automatico su Linux (formato .desktop)."""
+    exec_line = " ".join('"' + a + '"' if " " in a else a for a in launch_command(minimized))
+    return ("[Desktop Entry]\nType=Application\nName=Gerard Podcast Sync\n"
+            "Comment=Feed podcast solo audio da canali e playlist YouTube\n"
+            f"Exec={exec_line}\nIcon={os.path.join(ASSETS, 'icon.png')}\nTerminal=false\n"
+            "Categories=AudioVideo;Audio;Network;\nStartupWMClass=gerard-podsync\n")
+
+
+def write_desktop_file(path, content):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(content)
+    os.chmod(path, 0o755)
 
 
 def icon_font():
@@ -50,7 +86,7 @@ class Tooltip:
         tw.wm_overrideredirect(True)
         tw.wm_attributes("-topmost", True)
         tk.Label(tw, text=self.text, bg="#2b2b2b", fg="white", padx=8, pady=4, justify="left",
-                 font=("Segoe UI", 9)).pack()
+                 font=(UI, 9)).pack()
         tw.update_idletasks()
         tip_w = tw.winfo_width()
         # allineato a sinistra del widget, oppure a destra se il widget sta nella metà destra della finestra
@@ -88,7 +124,7 @@ class FeedList(tk.Frame):
         self.actions = [
             ("refresh", "", "⟳", "Cerca subito nuove puntate di questo feed", on_refresh, "#1a4f8b", "#cfe0f7"),
             ("edit", "", "✎", "Modifica il nome del feed (l'indirizzo non cambia)", on_edit, "#1a4f8b", "#cfe0f7"),
-            ("copy", ICON_COPY, "⧉", "Copia l'indirizzo del feed negli appunti", self._copy, "#1a4f8b", "#cfe0f7"),
+            ("copy", ICON_COPY, "❐", "Copia l'indirizzo del feed negli appunti", self._copy, "#1a4f8b", "#cfe0f7"),
             ("remove", "", "✕", "Rimuovi questo feed", on_remove, "#b42318", "#fbdada"),
         ]
         self.on_copy, self.on_edit = on_copy, on_edit
@@ -105,7 +141,10 @@ class FeedList(tk.Frame):
         sb.pack(side="right", fill="y")
         canvas.bind_all("<MouseWheel>", lambda e: canvas.yview_scroll(-e.delta // 120, "units")
                         if str(e.widget).startswith(str(canvas)) else None)
-        head = {"bg": "#eef0f3", "fg": "#333", "anchor": "w", "padx": 8, "pady": 5, "font": ("Segoe UI", 9, "bold")}
+        for btn, step in (("<Button-4>", -1), ("<Button-5>", 1)):  # rotellina su Linux
+            canvas.bind_all(btn, lambda e, s=step: canvas.yview_scroll(s, "units")
+                            if str(e.widget).startswith(str(canvas)) else None)
+        head = {"bg": "#eef0f3", "fg": "#333", "anchor": "w", "padx": 8, "pady": 5, "font": (UI, 9, "bold")}
         for c, (title, weight) in enumerate(self.COLS):
             tk.Label(self.inner, text=title, **head).grid(row=0, column=c, sticky="nsew")
             self.inner.grid_columnconfigure(c, weight=weight)
@@ -154,22 +193,22 @@ class FeedList(tk.Frame):
         for c in range(5):
             if c == 3:  # Stato: pallino colorato + testo, in un riquadro
                 lab = tk.Frame(self.inner)
-                status["dot"] = tk.Label(lab, text="●", font=("Segoe UI", 10), padx=0)
+                status["dot"] = tk.Label(lab, text="●", font=(UI, 10), padx=0)
                 status["dot"].pack(side="left", anchor="n", padx=(8, 4), pady=(3, 0))
-                status["txt"] = tk.Label(lab, anchor="w", justify="left", wraplength=170, font=("Segoe UI", 9))
+                status["txt"] = tk.Label(lab, anchor="w", justify="left", wraplength=170, font=(UI, 9))
                 status["txt"].pack(side="left", fill="x", pady=4)
                 status["tip"] = Tooltip(status["txt"], "")
                 parts = (lab, status["dot"], status["txt"])
             else:
                 lab = tk.Label(self.inner, anchor="w" if c in (0, 1, 4) else "center", padx=8, pady=6,
-                               font=("Segoe UI", 9), fg="#1a4f8b" if c == 4 else "#222")
+                               font=(UI, 9), fg="#1a4f8b" if c == 4 else "#222")
                 parts = (lab,)
             for w in parts:
                 w.bind("<Button-1>", lambda e, f=fid: self.select(f), add="+")
                 w.bind("<Double-1>", lambda e, f=fid: self.on_edit(f), add="+")
             cells.append(lab)
         for key, icon, fallback, tiptext, cb, fg, hover in self.actions:
-            btn = tk.Label(self.inner, text=self._glyph(icon, fallback), font=self.ifont or ("Segoe UI", 12),
+            btn = tk.Label(self.inner, text=self._glyph(icon, fallback), font=self.ifont or (UI, 12),
                            fg=fg, padx=7, pady=4, cursor="hand2")
             tip = Tooltip(btn, tiptext)
             btn.bind("<Enter>", lambda e, b=btn, h=hover: b.configure(bg=h), add="+")
@@ -188,7 +227,7 @@ class FeedList(tk.Frame):
 
         def back():
             if btn.winfo_exists():
-                btn.configure(text=self._glyph(ICON_COPY, "⧉"), fg="#1a4f8b")
+                btn.configure(text=self._glyph(ICON_COPY, "❐"), fg="#1a4f8b")
                 tip.hide()
                 tip.text = "Copia l'indirizzo del feed negli appunti"
         btn.after(1500, back)
@@ -229,7 +268,7 @@ class Bar(tk.Canvas):
         if frac > 0:
             self.create_rectangle(1, 3, max(2, int((w - 2) * min(frac, 1.0))), h - 3,
                                   fill=color or self.color, outline="")
-        self.create_text(w // 2, h // 2, text=text, font=("Segoe UI", 8), fill="#1b1b1b")
+        self.create_text(w // 2, h // 2, text=text, font=(UI, 8), fill="#1b1b1b")
 
 
 class TransferPanel(tk.Frame):
@@ -242,12 +281,12 @@ class TransferPanel(tk.Frame):
         super().__init__(parent)
         self.eng = engine
         self.rows = {}
-        ttk.Label(self, text="Trasferimenti in corso", font=("Segoe UI", 10, "bold")).pack(anchor="w")
+        ttk.Label(self, text="Trasferimenti in corso", font=(UI, 10, "bold")).pack(anchor="w")
         box = tk.Frame(self, bg="#d0d0d0")
         box.pack(fill="x", pady=(4, 0))
         self.grid_ = tk.Frame(box, bg="#ffffff")
         self.grid_.pack(fill="x", padx=1, pady=1)
-        head = {"bg": "#eef0f3", "fg": "#333", "anchor": "w", "padx": 8, "pady": 5, "font": ("Segoe UI", 9, "bold")}
+        head = {"bg": "#eef0f3", "fg": "#333", "anchor": "w", "padx": 8, "pady": 5, "font": (UI, 9, "bold")}
         for c, t in enumerate(self.HEAD):
             tk.Label(self.grid_, text=t, **head).grid(row=0, column=c, sticky="nsew")
         # larghezze minime: anche a tabella vuota le intestazioni restano al loro posto
@@ -281,7 +320,7 @@ class TransferPanel(tk.Frame):
             self.empty.grid(row=1, column=0, columnspan=len(self.HEAD))
 
     def _make_row(self, k):
-        cell = {"bg": "#ffffff", "anchor": "w", "padx": 8, "pady": 4, "font": ("Segoe UI", 9), "justify": "left"}
+        cell = {"bg": "#ffffff", "anchor": "w", "padx": 8, "pady": 4, "font": (UI, 9), "justify": "left"}
         title = tk.Label(self.grid_, wraplength=290, **cell)
         dev = tk.Label(self.grid_, **dict(cell, fg="#555"))
         yt = Bar(self.grid_, self.BLUE, bg="#ffffff")
@@ -358,9 +397,23 @@ class FeedDialog(tk.Toplevel):
         ttk.Button(b, text="OK", command=self.ok).pack(side="right")
         self.bind("<Return>", lambda e: self.ok())
         self.bind("<Escape>", lambda e: self.destroy())
-        (self.name if edit else self.url).focus_set()
+        for entry in (self.url, self.name):  # Ctrl+A = seleziona tutto (su Linux Tk lo usa per «inizio riga»)
+            entry.bind("<Control-a>", self._select_all)
+            entry.bind("<Control-A>", self._select_all)
+        first = self.name if edit else self.url
+        first.focus_set()
+        first.select_range(0, "end")  # così si sovrascrive scrivendo
+        first.icursor("end")
+        self.wait_visibility()  # su Linux grab_set fallisce se la finestra non è ancora visibile
+        first.focus_force()     # la tastiera va subito al dialogo, qualunque sia il desktop
         self.grab_set()
         self.wait_window()
+
+    @staticmethod
+    def _select_all(event):
+        event.widget.select_range(0, "end")
+        event.widget.icursor("end")
+        return "break"
 
     def ok(self):
         url = self.url.get().strip()
@@ -383,13 +436,18 @@ class App:
         root.geometry("1100x760")
         root.minsize(900, 600)
         try:
-            ttk.Style().theme_use("vista")
+            ttk.Style().theme_use("vista" if WINDOWS else "clam")
+        except tk.TclError:
+            pass
+        try:
+            self._icon = tk.PhotoImage(file=os.path.join(ASSETS, "icon.png"))
+            root.iconphoto(True, self._icon)
         except tk.TclError:
             pass
 
         top = ttk.Frame(root, padding=(10, 8))
         top.pack(fill="x")
-        ttk.Label(top, text="Indirizzo del PC:", font=("Segoe UI", 10, "bold")).pack(side="left")
+        ttk.Label(top, text="Indirizzo del PC:", font=(UI, 10, "bold")).pack(side="left")
         self.ips = podcore.local_ips()
         self.ip_choices = [f"{ip}   ({alias})" if alias else ip for ip, alias in self.ips]
         self.ipbox = ttk.Combobox(top, values=self.ip_choices, state="readonly", width=42)
@@ -398,15 +456,11 @@ class App:
         self.ipbox.current(idx)
         self.ipbox.bind("<<ComboboxSelected>>", self.choose_ip)
         self.ipbox.pack(side="left", padx=6)
-        ttk.Label(top, text="Porta:", font=("Segoe UI", 10, "bold")).pack(side="left", padx=(12, 0))
+        ttk.Label(top, text="Porta:", font=(UI, 10, "bold")).pack(side="left", padx=(12, 0))
         self.port = ttk.Spinbox(top, from_=1024, to=65535, width=7)
         self.port.set(engine.cfg["port"])
         self.port.pack(side="left", padx=4)
         ttk.Button(top, text="Applica", command=self.apply_port).pack(side="left")
-        b = ttk.Button(top, text="Apri pagina web", command=self.open_page)
-        b.pack(side="right")
-        Tooltip(b, "Apre nel browser la pagina di gestione: le stesse funzioni di questa finestra.\n"
-                   "Impostando una password (nelle Impostazioni della pagina) la puoi aprire anche dal telefono.")
 
         self.list = FeedList(root, on_refresh=self.refresh_one, on_edit=self.edit, on_copy=self.copy,
                              on_remove=self.remove)
@@ -428,7 +482,7 @@ class App:
         self.every.pack(side="left", padx=4)
         ttk.Label(opt, text="minuti").pack(side="left")
         self.autostart = tk.BooleanVar(value=os.path.exists(STARTUP_FILE))
-        ttk.Checkbutton(opt, text="Avvia con Windows", variable=self.autostart,
+        ttk.Checkbutton(opt, text="Avvia con Windows" if WINDOWS else "Avvia all'accesso", variable=self.autostart,
                         command=self.toggle_autostart).pack(side="left", padx=20)
         b = ttk.Button(opt, text="Aggiorna componente YouTube", command=self.update_ytdlp)
         b.pack(side="right")
@@ -438,14 +492,14 @@ class App:
         self.transfers = TransferPanel(root, engine)
         self.transfers.pack(fill="x", padx=10, pady=(12, 0))
 
-        ttk.Label(root, text="Registro", font=("Segoe UI", 10, "bold")).pack(anchor="w", padx=10, pady=(10, 0))
-        self.logbox = tk.Text(root, height=8, state="disabled", font=("Consolas", 9), bg="#f6f6f6", relief="flat")
+        ttk.Label(root, text="Registro", font=(UI, 10, "bold")).pack(anchor="w", padx=10, pady=(10, 0))
+        self.logbox = tk.Text(root, height=8, state="disabled", font=(MONO, 9), bg="#f6f6f6", relief="flat")
         self.logbox.pack(fill="both", expand=True, padx=10, pady=(4, 0))
         self.status = ttk.Label(root, padding=(10, 4), foreground="#444")
         self.status.pack(fill="x")
 
         if not podcore.NODE:
-            self._log("ATTENZIONE: node.exe non trovato: YouTube potrebbe rifiutare i download.")
+            self._log("ATTENZIONE: motore JavaScript (node o deno) non trovato: YouTube potrebbe rifiutare i download.")
         root.protocol("WM_DELETE_WINDOW", self.on_close)
         self.tick()
 
@@ -454,7 +508,7 @@ class App:
         self.logq.put(time.strftime("%H:%M:%S ") + msg)
 
     def _log(self, msg):
-        podcore._log(msg)  # così le righe finiscono anche nel registro della pagina web
+        podcore._log(msg)
 
     def _mark_dirty(self):
         self._dirty = True
@@ -577,9 +631,6 @@ class App:
         self._log(f"Indirizzo impostato: {ip}. Se avevi già aggiunto il feed alla tua app di podcast, reinseriscilo con il nuovo indirizzo.")
         self.refresh_view()
 
-    def open_page(self):
-        webbrowser.open(f"http://127.0.0.1:{self.eng.cfg['port']}/admin")
-
     def save_every(self):
         try:
             v = max(5, int(self.every.get()))
@@ -589,6 +640,17 @@ class App:
             self.eng.set_option("refresh_minutes", v)
 
     def toggle_autostart(self):
+        if not WINDOWS:
+            if self.autostart.get():
+                write_desktop_file(STARTUP_FILE, desktop_entry(minimized=True))
+                self._log("Avvio automatico all'accesso attivato")
+            else:
+                try:
+                    os.remove(STARTUP_FILE)
+                except OSError:
+                    pass
+                self._log("Avvio automatico all'accesso disattivato")
+            return
         if self.autostart.get():
             if podcore.FROZEN:
                 cmd = f'""{sys.executable}"" --minimized'
@@ -614,9 +676,9 @@ class App:
                 except Exception as e:  # noqa: BLE001
                     self._log(f"Aggiornamento fallito: {e}")
                 return
-            py = os.path.join(os.path.dirname(sys.executable), "python.exe")
+            py = os.path.join(os.path.dirname(sys.executable), "python.exe") if WINDOWS else sys.executable
             r = subprocess.run([py, "-m", "pip", "install", "-U", "yt-dlp[default]"], capture_output=True,
-                               text=True, creationflags=subprocess.CREATE_NO_WINDOW)
+                               text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             self._log("yt-dlp aggiornato: riavvia il programma per usarlo." if r.returncode == 0
                       else "Aggiornamento fallito: " + r.stderr[-300:])
         threading.Thread(target=run, daemon=True).start()
@@ -629,7 +691,14 @@ class App:
 
 
 def main():
-    root = tk.Tk()
+    if not WINDOWS and podcore.FROZEN:
+        try:  # voce «Gerard Podcast Sync» nel menu delle applicazioni (aggiornata se la cartella si sposta)
+            entry = desktop_entry()
+            if not os.path.exists(MENU_FILE) or open(MENU_FILE, encoding="utf-8").read() != entry:
+                write_desktop_file(MENU_FILE, entry)
+        except OSError:
+            pass
+    root = tk.Tk(className="gerard-podsync")
     engine = podcore.Engine()
     app = App(root, engine)
     while True:

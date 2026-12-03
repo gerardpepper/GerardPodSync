@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Costruisce la versione portable Linux (nessuna installazione, nessun sudo):
+# Costruisce la versione portable Linux con finestra (nessuna installazione, nessun sudo):
 #   dist/GerardPodcastSync-linux-<processore>.tar.gz
 #
 # Va eseguito dentro un container con una glibc vecchia, così l'eseguibile funziona anche su
@@ -17,20 +17,26 @@ WORK=/tmp/gps-build
 OUT="$WORK/dist/$NAME"
 
 rm -rf "$WORK" && mkdir -p "$WORK"
-if ! command -v objdump >/dev/null; then  # serve a PyInstaller
-  apt-get update -qq && apt-get install -y -qq binutils >/dev/null
+# Debian 11 è a fine supporto: i suoi pacchetti sono ora su archive.debian.org
+if grep -q bullseye /etc/os-release; then
+  printf '%s\n' "deb http://archive.debian.org/debian bullseye main" \
+                "deb http://archive.debian.org/debian-security bullseye-security main" > /etc/apt/sources.list
+  rm -f /etc/apt/sources.list.d/*
 fi
+# objdump serve a PyInstaller, Tcl/Tk alla finestra
+apt-get update -qq && apt-get install -y -qq --no-install-recommends binutils libtk8.6 libtcl8.6 >/dev/null
+python -c "import tkinter; tkinter.Tcl()"  # verifica che tkinter funzioni
 python -m pip install -q --root-user-action=ignore --upgrade pip
 python -m pip install -q --root-user-action=ignore pyinstaller "yt-dlp[default]" av deno
 
 cd "$WORK"
-python -m PyInstaller --noconfirm --clean --onedir --name "$NAME" \
+python -m PyInstaller --noconfirm --clean --onedir --windowed --name "$NAME" \
   --collect-submodules yt_dlp --collect-all yt_dlp_ejs --collect-all av --collect-data certifi \
-  --add-data "$SRC/web:web" \
+  --add-data "$SRC/assets:assets" \
   --distpath "$WORK/dist" --workpath "$WORK/build" --specpath "$WORK/build" \
-  "$SRC/server.py"
+  "$SRC/app.pyw"
 
-# yt-dlp anche come cartella esterna: il pulsante «Aggiorna» della pagina lo sostituisce lì
+# yt-dlp anche come cartella esterna: il pulsante «Aggiorna componente YouTube» lo sostituisce lì
 mkdir -p "$OUT/lib" "$OUT/bin"
 python - "$OUT/lib" <<'EOF'
 import os, shutil, sys, yt_dlp, yt_dlp_ejs
