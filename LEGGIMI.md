@@ -26,14 +26,19 @@ Da PowerShell **come amministratore**:
 
 ## Linux portable (senza sudo)
 
-Copia `GerardPodcastSync-linux-x86_64.tar.gz` sulla macchina Linux, poi:
+Scarica il pacchetto dalla pagina [Releases](https://github.com/gerardpepper/GerardPodSync/releases/latest):
+`GerardPodcastSync-linux-x86_64.tar.gz` per PC e server Intel/AMD, `GerardPodcastSync-linux-aarch64.tar.gz` per
+ARM 64 bit (Raspberry Pi 3/4/5 con sistema a 64 bit). Poi sulla macchina Linux:
 
-    tar -xzf GerardPodcastSync-linux-x86_64.tar.gz
+    tar -xzf GerardPodcastSync-linux-*.tar.gz
     cd gerard-podsync
     ./gerard-podsync start
 
-Dentro c'è già tutto (Python, yt-dlp, PyAV, deno): non serve installare niente. Funziona su processori x86_64
-con distribuzioni del 2020 o più recenti (Debian 11+, Ubuntu 20.04+, Fedora, ecc.).
+Dentro c'è già tutto (Python, yt-dlp, PyAV, deno): non serve installare niente. Funziona con distribuzioni del 2020
+o più recenti (Debian 11+, Ubuntu 20.04+, Raspberry Pi OS Bullseye+, Fedora, ecc.).
+
+Una nuova versione si pubblica con un tag (`git tag v1.0.1 && git push origin v1.0.1`): GitHub costruisce i due
+pacchetti e li allega alla Release da solo.
 I dati restano nella cartella `data` accanto al programma.
 
 | Comando | Cosa fa |
