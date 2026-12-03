@@ -1,3 +1,9 @@
+## Novità
+- **Download in anticipo**: appena aggiungi un podcast le puntate vengono scaricate sul computer, dalla più
+  recente, e a ogni controllo anche quelle nuove. Quando il telefono le chiede sono già pronte.
+- **Cartella delle puntate** con "Cambia…" (anche su un altro disco), "Apri" e lo spazio usato e libero.
+- **Cancella puntate scaricate** (icona con la scopa): libera spazio; da lì in poi scarica in anticipo solo le nuove.
+
 ## Linux
 
 Scarica il pacchetto adatto al tuo processore:
