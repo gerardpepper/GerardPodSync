@@ -562,7 +562,7 @@ class App:
             try:
                 used, free = self.eng.disk_info()
                 n = self.eng.downloaded_stats()[0]
-                self.space_lbl.configure(text=f"{n} puntate pronte · {gb(used)} usati · {gb(free)} liberi su questo disco")
+                self.space_lbl.configure(text=f"{n} pronte · {gb(used)} usati · {gb(free)} liberi")
             except OSError:
                 self.space_lbl.configure(text="")
 
