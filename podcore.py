@@ -177,7 +177,8 @@ def local_ips():
             out = subprocess.run(["ip", "-4", "-o", "addr", "show"], capture_output=True, text=True, timeout=15).stdout
             pairs = [(m.group(1), m.group(2)) for m in re.finditer(r"^\d+:\s+(\S+)\s+inet\s+([\d.]+)", out, re.M)]
         virtual_re = (r"vEthernet|Virtual|VMware|VirtualBox|WSL|Hyper-V|Bluetooth|"
-                      r"^docker|^br-|^veth|^virbr|^lxc|^cni|^flannel|^podman")
+                      r"^docker|^br-|^veth|^virbr|^lxc|^cni|^flannel|^podman|"
+                      r"Tailscale|^tun|^tap|^wg|^zt|^ppp")  # VPN: il telefono sul Wi-Fi non le vede
         for alias, ip in pairs:
             if ip and not ip.startswith(("127.", "169.254.")):
                 virtual = re.search(virtual_re, alias, re.I)
